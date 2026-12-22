@@ -6,6 +6,12 @@
 <meta name="theme-color" content="#b4532a">
 <title>Trip planner</title>
 <link rel="manifest" href="manifest.json">
+<script>
+  // Apply the saved theme before the page draws (auto / light / dark).
+  (function(){ var t = 'auto';
+    try { t = (JSON.parse(localStorage.getItem('tripPlanner.ui')) || {}).theme || 'auto'; } catch(e){}
+    document.documentElement.setAttribute('data-theme', t); })();
+</script>
 <link rel="icon" href="icon-192.png">
 <!--
   TRIP PLANNER — an editable, offline trip plan that lives entirely on the phone.
@@ -33,8 +39,17 @@
   --done:#2e8a57; --skipped:#8a8178;
   --radius:14px;
 }
+/* Dark colours: used when the theme is "dark", or "auto" and the phone is in dark mode. */
+:root[data-theme="dark"]{
+    color-scheme:dark;   /* native date/time pickers in dark too */
+    --bg:#171412; --card:#24201d; --ink:#f1ebe5; --muted:#b5aba1; --line:#3a332e;
+    --accent:#e07a4f; --accent-ink:#1a1310;
+    --activity:#e07a4f; --travel:#6aa3e8; --stay:#5cc28a; --note:#e0b64a;
+    --done:#5cc28a; --skipped:#8f867d;
+}
 @media (prefers-color-scheme: dark){
-  :root{
+  :root[data-theme="auto"]{
+    color-scheme:dark;
     --bg:#171412; --card:#24201d; --ink:#f1ebe5; --muted:#b5aba1; --line:#3a332e;
     --accent:#e07a4f; --accent-ink:#1a1310;
     --activity:#e07a4f; --travel:#6aa3e8; --stay:#5cc28a; --note:#e0b64a;
@@ -143,6 +158,9 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 .setting-block{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px;margin:12px 0}
 .setting-block p{margin:4px 0;font-size:14px;color:var(--muted)}
 .setting-block .btn{margin:6px 6px 0 0}
+.seg{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:6px 0}
+.seg button{border:1px solid var(--line);background:var(--bg);border-radius:10px;min-height:44px;font-weight:600}
+.seg button.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 
 /* ---------- Welcome ---------- */
 .welcome{max-width:520px;margin:40px auto;padding:0 18px}
@@ -226,6 +244,15 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
       <button class="btn" type="button" onclick="saveTripDetails()">Save trip details</button>
     </div>
     <div class="setting-block">
+      <p><strong>Appearance</strong></p>
+      <div class="seg" id="themeSeg">
+        <button type="button" data-theme-choice="auto" onclick="setTheme('auto')">Auto</button>
+        <button type="button" data-theme-choice="light" onclick="setTheme('light')">Light</button>
+        <button type="button" data-theme-choice="dark" onclick="setTheme('dark')">Dark</button>
+      </div>
+      <p>Auto follows the phone's own light/dark setting.</p>
+    </div>
+    <div class="setting-block">
       <p><strong>Backup</strong></p>
       <p id="backupInfo"></p>
       <button class="btn primary" type="button" onclick="exportTrip()">Save a backup file</button>
@@ -250,7 +277,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 'use strict';
 
 // Keep in sync with CACHE_VERSION in sw.js — bump both together.
-const APP_VERSION = 'v261222.001';
+const APP_VERSION = 'v261222.002';
 
 const STORE_KEY   = 'tripPlanner.trip';      // the trip document
 const WEATHER_KEY = 'tripPlanner.weather';   // cached forecasts, per city
@@ -625,6 +652,7 @@ function openSettings(){
   document.getElementById('sStart').value = trip.trip.start;
   document.getElementById('sEnd').value = trip.trip.end;
   document.getElementById('versionText').textContent = APP_VERSION;
+  applyTheme();
   document.getElementById('backupInfo').textContent = ui.lastBackup
     ? `Last backup: ${new Date(ui.lastBackup).toLocaleString('en-GB', {dateStyle:'medium', timeStyle:'short'})}` +
       (needsBackup() ? ' — there are changes since then.' : ' — up to date.')
@@ -638,6 +666,18 @@ function openSettings(){
     });
   } else info.textContent = '';
   openDlg('settingsDlg');
+}
+
+// Theme: 'auto' (follow the phone), 'light' or 'dark'. Saved with the other UI settings.
+function setTheme(t){
+  ui.theme = t; saveUI(); applyTheme();
+}
+function applyTheme(){
+  const t = ui.theme || 'auto';
+  document.documentElement.setAttribute('data-theme', t);
+  document.querySelectorAll('#themeSeg button').forEach(b => b.classList.toggle('on', b.dataset.themeChoice === t));
+  const dark = t === 'dark' || (t === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.querySelector('meta[name="theme-color"]').setAttribute('content', dark ? '#171412' : '#b4532a');
 }
 
 function saveTripDetails(){
@@ -816,6 +856,8 @@ function showWelcome(){
     if (t >= trip.trip.start && t <= trip.trip.end) ui.selected = t;   // during the trip, open on today
     showApp();
   } else showWelcome();
+  applyTheme();
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
   requestPersistentStorage();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
