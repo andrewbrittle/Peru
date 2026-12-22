@@ -1,0 +1,824 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#b4532a">
+<title>Trip planner</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<!--
+  TRIP PLANNER — an editable, offline trip plan that lives entirely on the phone.
+
+  How it fits together (read top to bottom):
+    1. STORAGE   – the whole trip is ONE JSON document in localStorage.
+    2. DATES     – helpers that treat dates as plain "YYYY-MM-DD" strings
+                   (no time zones, so a day never shifts by accident).
+    3. ITEMS     – the four item types (activity, travel, stay, note) and the
+                   rules for ordering and moving them.
+    4. RENDERING – draws the day strip and the selected day from the data.
+    5. EDITOR    – the pop-up form for adding/editing an item.
+    6. SETTINGS  – trip dates, backup (export/import), print, version.
+    7. WEATHER   – optional; only when online, cached for offline use.
+    8. START-UP  – loads the trip (or shows the welcome screen).
+
+  Nothing in this file contains personal trip data. The trip arrives by
+  importing a .json file and from then on exists only on the device.
+-->
+<style>
+:root{
+  --bg:#f6f1ec; --card:#ffffff; --ink:#1d1a17; --muted:#5f5850; --line:#ddd3c9;
+  --accent:#b4532a; --accent-ink:#ffffff;
+  --activity:#c0562b; --travel:#2f6db5; --stay:#2e8a57; --note:#b8860b;
+  --done:#2e8a57; --skipped:#8a8178;
+  --radius:14px;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#171412; --card:#24201d; --ink:#f1ebe5; --muted:#b5aba1; --line:#3a332e;
+    --accent:#e07a4f; --accent-ink:#1a1310;
+    --activity:#e07a4f; --travel:#6aa3e8; --stay:#5cc28a; --note:#e0b64a;
+    --done:#5cc28a; --skipped:#8f867d;
+  }
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:16px;line-height:1.45}
+button{font:inherit;color:inherit;cursor:pointer}
+input,select,textarea{font:inherit;color:var(--ink);background:var(--card);
+  border:1px solid var(--line);border-radius:10px;padding:10px 12px;width:100%}
+textarea{min-height:96px;resize:vertical}
+label{display:block;font-size:14px;font-weight:600;color:var(--muted);margin:12px 0 4px}
+.hidden{display:none !important}
+
+/* ---------- Header ---------- */
+header{position:sticky;top:0;z-index:5;background:var(--bg);padding:12px 16px 6px;
+  padding-top:max(12px, env(safe-area-inset-top))}
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.topbar h1{margin:0;font-size:22px}
+.icon-btn{position:relative;border:1px solid var(--line);background:var(--card);border-radius:12px;
+  min-width:44px;min-height:44px;font-size:20px}
+.icon-btn .dot{position:absolute;top:6px;right:6px;width:10px;height:10px;border-radius:50%;background:var(--accent)}
+
+/* ---------- Day strip ---------- */
+.strip{display:flex;gap:8px;overflow-x:auto;padding:10px 0 8px;scrollbar-width:none}
+.strip::-webkit-scrollbar{display:none}
+.chip{flex:0 0 auto;width:62px;border:1px solid var(--line);background:var(--card);border-radius:12px;
+  padding:6px 4px;text-align:center}
+.chip .wd{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.chip .num{font-size:20px;font-weight:700;line-height:1.1}
+.chip .city{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chip.today{border-color:var(--accent)}
+.chip.sel{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.chip.sel .wd,.chip.sel .city{color:var(--accent-ink)}
+
+/* ---------- Day view ---------- */
+main{padding:4px 16px 120px;max-width:720px;margin:0 auto}
+.dayhead{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin:6px 0 10px}
+.dayhead h2{margin:0;font-size:21px}
+.dayhead .sub{color:var(--muted);font-size:14px}
+.city-btn{border:1px solid var(--line);background:var(--card);border-radius:999px;padding:8px 14px;
+  font-size:14px;font-weight:600;white-space:nowrap;min-height:44px}
+.staylines{margin:0 0 10px;display:flex;flex-direction:column;gap:4px}
+.stayline{font-size:14px;color:var(--muted)}
+.stayline strong{color:var(--ink)}
+.weather{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--line);
+  border-radius:var(--radius);padding:10px 14px;margin-bottom:12px;font-size:15px}
+.weather .wicon{font-size:24px}
+.weather .wsmall{color:var(--muted);font-size:13px}
+
+.card{background:var(--card);border:1px solid var(--line);border-left:6px solid var(--activity);
+  border-radius:var(--radius);padding:12px 12px 10px 14px;margin-bottom:10px}
+.card.travel{border-left-color:var(--travel)}
+.card.stay{border-left-color:var(--stay)}
+.card.note{border-left-color:var(--note)}
+.card.is-done,.card.is-skipped{opacity:.6}
+.card.is-skipped .ctitle{text-decoration:line-through}
+.ctop{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.ckind{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--activity)}
+.travel .ckind{color:var(--travel)} .stay .ckind{color:var(--stay)} .note .ckind{color:var(--note)}
+.ctitle{font-size:17px;font-weight:700;margin:2px 0}
+.cline{font-size:15px}
+.cmuted{font-size:14px;color:var(--muted)}
+.cnotes{white-space:pre-wrap;font-size:15px;margin-top:6px}
+.route{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:8px;margin:6px 0}
+.route .end{display:flex;flex-direction:column}
+.route .end.to{text-align:right}
+.route .place{font-weight:700}
+.route .time{font-size:20px;font-weight:700}
+.route .mid{font-size:22px}
+.maplink{color:var(--travel);font-size:14px;font-weight:600;text-decoration:none}
+.cactions{display:flex;gap:6px;margin-top:8px;justify-content:flex-end}
+.small-btn{border:1px solid var(--line);background:transparent;border-radius:10px;min-width:44px;min-height:40px;font-size:16px}
+.status-btn{font-weight:700;padding:0 10px;margin-right:auto}
+.status-btn.done{background:var(--done);color:#fff;border-color:var(--done)}
+.status-btn.skipped{background:var(--skipped);color:#fff;border-color:var(--skipped)}
+.empty{color:var(--muted);text-align:center;padding:24px 8px}
+.daynav{display:flex;justify-content:space-between;gap:10px;margin-top:16px}
+.daynav button{flex:1;border:1px solid var(--line);background:var(--card);border-radius:12px;min-height:48px}
+
+.fab{position:fixed;right:18px;bottom:max(18px, env(safe-area-inset-bottom));z-index:6;border:none;
+  background:var(--accent);color:var(--accent-ink);border-radius:999px;padding:0 22px;min-height:56px;
+  font-size:17px;font-weight:700;box-shadow:0 6px 18px rgba(0,0,0,.25)}
+
+/* ---------- Dialogs ---------- */
+dialog{border:none;border-radius:18px;padding:0;width:min(560px, 94vw);max-height:90vh;
+  background:var(--bg);color:var(--ink)}
+dialog::backdrop{background:rgba(0,0,0,.45)}
+.dlg{padding:18px 18px 8px;overflow-y:auto;max-height:calc(90vh - 76px)}
+.dlg h3{margin:0 0 4px;font-size:20px}
+.dlg-foot{display:flex;flex-wrap:wrap;gap:8px;padding:12px 18px 18px;border-top:1px solid var(--line)}
+.btn{border:1px solid var(--line);background:var(--card);border-radius:12px;min-height:46px;padding:0 16px;font-weight:600}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.danger{color:#c0392b;border-color:#c0392b}
+.grow{flex:1}
+.typepick{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.typepick button{border:1px solid var(--line);background:var(--card);border-radius:14px;min-height:72px;
+  font-weight:700;font-size:16px;border-left:6px solid var(--activity)}
+.typepick .t-travel{border-left-color:var(--travel)} .typepick .t-stay{border-left-color:var(--stay)}
+.typepick .t-note{border-left-color:var(--note)}
+.check{display:flex;align-items:center;gap:10px;margin-top:14px;font-weight:600}
+.check input{width:24px;height:24px}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.setting-block{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px;margin:12px 0}
+.setting-block p{margin:4px 0;font-size:14px;color:var(--muted)}
+.setting-block .btn{margin:6px 6px 0 0}
+
+/* ---------- Welcome ---------- */
+.welcome{max-width:520px;margin:40px auto;padding:0 18px}
+.welcome h1{font-size:26px}
+
+/* ---------- Print view (only visible when printing) ---------- */
+#printView{display:none}
+@media print{
+  body{background:#fff;color:#000}
+  header,main,.fab,dialog,#welcome{display:none !important}
+  #printView{display:block;font-family:Arial,sans-serif;font-size:11pt;color:#000}
+  #printView h1{font-size:18pt;margin:0 0 4pt}
+  #printView .pday{border-top:1.5pt solid #000;padding:6pt 0 4pt;break-inside:avoid}
+  #printView .pdate{font-weight:700;font-size:12pt}
+  #printView .pcity{font-weight:400}
+  #printView .pitem{margin:3pt 0 0 0;padding-left:10pt}
+  #printView .pkind{font-weight:700}
+  #printView .pnotes{white-space:pre-wrap;padding-left:10pt;font-size:10pt}
+  #printView .pstay{font-style:italic;padding-left:10pt}
+  @page{size:A4;margin:15mm}
+}
+</style>
+</head>
+<body>
+
+<!-- Shown only when there is no trip stored yet -->
+<section id="welcome" class="welcome hidden">
+  <h1>Trip planner</h1>
+  <p>Load a trip file to get started. Everything stays on this phone — nothing is sent anywhere.</p>
+  <button class="btn primary" type="button" onclick="pickImportFile()">Import a trip file</button>
+  <div class="setting-block">
+    <p><strong>Or start an empty trip</strong></p>
+    <label for="wName">Trip name</label><input id="wName" placeholder="e.g. Peru">
+    <div class="row2">
+      <div><label for="wStart">First day</label><input id="wStart" type="date"></div>
+      <div><label for="wEnd">Last day</label><input id="wEnd" type="date"></div>
+    </div>
+    <button class="btn" type="button" style="margin-top:12px" onclick="createEmptyTrip()">Create trip</button>
+  </div>
+</section>
+
+<header id="appHeader" class="hidden">
+  <div class="topbar">
+    <h1 id="tripName">Trip</h1>
+    <button class="icon-btn" type="button" onclick="openSettings()" aria-label="Settings and backup">⚙<span id="backupDot" class="dot hidden"></span></button>
+  </div>
+  <nav class="strip" id="strip" aria-label="Days"></nav>
+</header>
+
+<main id="dayView" class="hidden"></main>
+<button id="addBtn" class="fab hidden" type="button" onclick="startAdd()">＋ Add</button>
+
+<input id="importFile" type="file" accept=".json,application/json,.txt,text/plain" class="hidden" onchange="importFromFile(this)">
+
+<!-- Item editor -->
+<dialog id="editor"><form method="dialog" onsubmit="return false">
+  <div class="dlg" id="editorBody"></div>
+  <div class="dlg-foot" id="editorFoot"></div>
+</form></dialog>
+
+<!-- City picker -->
+<dialog id="cityDlg"><form method="dialog" onsubmit="return false">
+  <div class="dlg"><h3>Where are you this day?</h3><p class="cmuted">Used for the weather.</p>
+    <select id="citySelect"></select></div>
+  <div class="dlg-foot">
+    <button class="btn grow" type="button" onclick="closeDlg('cityDlg')">Cancel</button>
+    <button class="btn primary grow" type="button" onclick="saveCity()">Save</button>
+  </div>
+</form></dialog>
+
+<!-- Settings -->
+<dialog id="settingsDlg"><form method="dialog" onsubmit="return false">
+  <div class="dlg">
+    <h3>Settings</h3>
+    <div class="setting-block">
+      <label for="sName" style="margin-top:0">Trip name</label><input id="sName">
+      <div class="row2">
+        <div><label for="sStart">First day</label><input id="sStart" type="date"></div>
+        <div><label for="sEnd">Last day</label><input id="sEnd" type="date"></div>
+      </div>
+      <button class="btn" type="button" onclick="saveTripDetails()">Save trip details</button>
+    </div>
+    <div class="setting-block">
+      <p><strong>Backup</strong></p>
+      <p id="backupInfo"></p>
+      <button class="btn primary" type="button" onclick="exportTrip()">Save a backup file</button>
+      <button class="btn" type="button" onclick="pickImportFile()">Import a trip file</button>
+    </div>
+    <div class="setting-block">
+      <p><strong>Print</strong></p>
+      <p>Opens the print screen — choose "Save as PDF" to keep a copy.</p>
+      <button class="btn" type="button" onclick="printPlan()">Print / save as PDF</button>
+    </div>
+    <div class="setting-block">
+      <p id="storageInfo"></p>
+      <p>Version <span id="versionText"></span></p>
+    </div>
+  </div>
+  <div class="dlg-foot"><button class="btn grow" type="button" onclick="closeDlg('settingsDlg')">Close</button></div>
+</form></dialog>
+
+<div id="printView"></div>
+
+<script>
+'use strict';
+
+// Keep in sync with CACHE_VERSION in sw.js — bump both together.
+const APP_VERSION = 'v261222.001';
+
+const STORE_KEY   = 'tripPlanner.trip';      // the trip document
+const WEATHER_KEY = 'tripPlanner.weather';   // cached forecasts, per city
+const UI_KEY      = 'tripPlanner.ui';        // selected day, last backup time
+const SCHEMA      = 1;
+
+let trip = null;         // the whole trip document (see README for its shape)
+let ui = {};             // { selected: 'YYYY-MM-DD', lastBackup: ISO string }
+let editing = null;      // the item being edited in the dialog (a copy)
+
+/* =====================================================================
+   1. STORAGE
+   ===================================================================== */
+function readJSON(key, fallback){
+  try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : fallback; }
+  catch(e){ return fallback; }
+}
+function writeJSON(key, value){
+  try { localStorage.setItem(key, JSON.stringify(value)); return true; }
+  catch(e){ return false; }
+}
+function saveTrip(){
+  trip.updated = new Date().toISOString();
+  if (!writeJSON(STORE_KEY, trip)) alert('Sorry — the change could not be saved on this phone. Please save a backup file now.');
+  updateBackupDot();
+}
+function saveUI(){ writeJSON(UI_KEY, ui); }
+
+// Ask Chrome to keep this app's data even when the phone is low on space.
+function requestPersistentStorage(){
+  if (!(navigator.storage && navigator.storage.persist)) return;
+  navigator.storage.persisted().then(p => { if (!p) navigator.storage.persist(); });
+}
+
+/* =====================================================================
+   2. DATES — always "YYYY-MM-DD" strings, worked out in UTC
+   ===================================================================== */
+const isISODate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+function parseISO(s){ const [y,m,d] = s.split('-').map(Number); return new Date(Date.UTC(y, m-1, d)); }
+function toISO(dt){ return dt.toISOString().slice(0,10); }
+function addDays(s, n){ const d = parseISO(s); d.setUTCDate(d.getUTCDate() + n); return toISO(d); }
+function todayISO(){ const n = new Date(); return toISO(new Date(Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()))); }
+function fmt(s, opts){ return parseISO(s).toLocaleDateString('en-GB', Object.assign({timeZone:'UTC'}, opts)); }
+const fmtLong  = s => fmt(s, {weekday:'long', day:'numeric', month:'long'});
+const fmtShort = s => fmt(s, {weekday:'short', day:'numeric', month:'short'});
+function tripDates(){
+  const out = [];
+  for (let d = trip.trip.start; d <= trip.trip.end; d = addDays(d, 1)) out.push(d);
+  return out;
+}
+
+/* =====================================================================
+   3. ITEMS
+   ===================================================================== */
+const TYPES = {
+  activity: { label:'Activity', icon:'★' },
+  travel:   { label:'Travel',   icon:'➜' },
+  stay:     { label:'Stay',     icon:'🛏' },
+  note:     { label:'Note',     icon:'✎' }
+};
+const MODES = {
+  flight:'✈ Flight', bus:'🚌 Bus', train:'🚆 Train', taxi:'🚕 Taxi / transfer', boat:'⛴ Boat', walk:'🚶 Walk', other:'➜ Other'
+};
+const MODE_ICON = { flight:'✈', bus:'🚌', train:'🚆', taxi:'🚕', boat:'⛴', walk:'🚶', other:'➜' };
+
+// Fields shown in the editor for each type: [key, label, input type, hint]
+const FIELDS = {
+  activity: [
+    ['when','When','text','e.g. Morning, or 09:30'],
+    ['title','What','text','e.g. Horse ride in the mountains'],
+    ['place','Place (for the map link)','text','e.g. Moray, Peru'],
+    ['hours','Opening hours / price','text',''],
+    ['notes','Notes','textarea','Meeting point, guide, what to bring…']
+  ],
+  travel: [
+    ['mode','How','select',''],
+    ['fromPlace','From','text','e.g. Cusco'],
+    ['fromTime','Leaves','time',''],
+    ['toPlace','To','text','e.g. Puno'],
+    ['toTime','Arrives','time',''],
+    ['nextDay','Arrives the next day','checkbox',''],
+    ['service','Company / flight number','text',''],
+    ['ref','Booking reference','text',''],
+    ['notes','Notes','textarea','']
+  ],
+  stay: [
+    ['name','Where','text','Hotel name'],
+    ['checkIn','Check-in date','date',''],
+    ['checkOut','Check-out date','date',''],
+    ['address','Address','text',''],
+    ['ref','Booking reference','text',''],
+    ['notes','Notes','textarea','Check-in time, wifi, etc.']
+  ],
+  note: [
+    ['title','Heading (optional)','text',''],
+    ['notes','Note','textarea','']
+  ]
+};
+
+function newId(){ return Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-3); }
+
+// Items for one day, in their display order.
+function itemsOn(date){
+  return trip.items.filter(i => i.date === date).sort((a,b) => (a.order||0) - (b.order||0));
+}
+// Give a day's items orders 1,2,3… (keeps numbers tidy after moves).
+function renumber(date){ itemsOn(date).forEach((it, n) => { it.order = n + 1; }); }
+function nextOrder(date){ return itemsOn(date).reduce((m, i) => Math.max(m, i.order||0), 0) + 1; }
+
+// Swap an item with its neighbour above (dir = -1) or below (dir = +1).
+function moveWithinDay(id, dir){
+  const it = trip.items.find(i => i.id === id); if (!it) return;
+  const list = itemsOn(it.date);
+  const idx = list.indexOf(it), j = idx + dir;
+  if (j < 0 || j >= list.length) return;
+  [list[idx].order, list[j].order] = [list[j].order, list[idx].order];
+  renumber(it.date); saveTrip(); renderDay();
+}
+
+function cycleStatus(id){
+  const it = trip.items.find(i => i.id === id); if (!it) return;
+  const next = { default:'done', done:'skipped', skipped:'default' };
+  it.status = next[it.status || 'default'];
+  saveTrip(); renderDay();
+}
+
+// Lines derived from stays: "Staying at…" on the nights after check-in,
+// and "Check out…" on the departure day. These aren't items, just reminders.
+function stayLinesFor(date){
+  const lines = [];
+  trip.items.filter(i => i.type === 'stay' && isISODate(i.checkIn) && isISODate(i.checkOut)).forEach(s => {
+    if (date > s.checkIn && date < s.checkOut) lines.push(`Staying at <strong>${esc(s.name || 'hotel')}</strong>`);
+    if (date === s.checkOut) lines.push(`Check out: <strong>${esc(s.name || 'hotel')}</strong>`);
+  });
+  return lines;
+}
+
+/* =====================================================================
+   4. RENDERING
+   ===================================================================== */
+function esc(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function cityName(key){ return key && trip.cities[key] ? trip.cities[key].name : ''; }
+function cityOf(date){ return (trip.days[date] || {}).city || ''; }
+function mapLink(place){
+  if (!place) return '';
+  const url = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(place);
+  return ` <a class="maplink" href="${url}" target="_blank" rel="noopener">Map ↗</a>`;
+}
+
+function renderAll(){
+  document.getElementById('tripName').textContent = trip.trip.name || 'Trip';
+  document.title = (trip.trip.name || 'Trip') + ' planner';
+  renderStrip(); renderDay(); updateBackupDot();
+}
+
+function renderStrip(){
+  const today = todayISO();
+  document.getElementById('strip').innerHTML = tripDates().map(d => `
+    <button type="button" class="chip${d === ui.selected ? ' sel' : ''}${d === today ? ' today' : ''}" data-date="${d}" onclick="selectDay('${d}')">
+      <div class="wd">${fmt(d, {weekday:'short'})}</div>
+      <div class="num">${fmt(d, {day:'numeric'})}</div>
+      <div class="city">${esc(cityName(cityOf(d))) || '&nbsp;'}</div>
+    </button>`).join('');
+  const sel = document.querySelector('.chip.sel');
+  if (sel) sel.scrollIntoView({inline:'center', block:'nearest'});
+}
+
+function selectDay(d){
+  ui.selected = d; saveUI();
+  document.querySelectorAll('.chip').forEach(c => c.classList.toggle('sel', c.dataset.date === d));
+  renderDay();
+  window.scrollTo({top:0});
+}
+
+function renderDay(){
+  const d = ui.selected, all = tripDates(), n = all.indexOf(d);
+  const city = cityName(cityOf(d));
+  const items = itemsOn(d);
+  const stays = stayLinesFor(d);
+  document.getElementById('dayView').innerHTML = `
+    <div class="dayhead">
+      <div><h2>${fmtLong(d)}</h2><div class="sub">Day ${n + 1} of ${all.length}</div></div>
+      <button class="city-btn" type="button" onclick="openCity()">📍 ${esc(city) || 'Set place'}</button>
+    </div>
+    ${stays.length ? `<div class="staylines">${stays.map(l => `<div class="stayline">${l}</div>`).join('')}</div>` : ''}
+    <div id="weatherSlot">${weatherHtml(d)}</div>
+    ${items.length ? items.map((it, i) => cardHtml(it, i, items.length)).join('') : '<p class="empty">Nothing planned yet — tap ＋ Add.</p>'}
+    <div class="daynav">
+      <button type="button" ${n > 0 ? `onclick="selectDay('${all[n-1]}')"` : 'disabled'}>‹ ${n > 0 ? fmtShort(all[n-1]) : ''}</button>
+      <button type="button" ${n < all.length - 1 ? `onclick="selectDay('${all[n+1]}')"` : 'disabled'}>${n < all.length - 1 ? fmtShort(all[n+1]) : ''} ›</button>
+    </div>`;
+  maybeFetchWeather(d);
+}
+
+function cardHtml(it, idx, count){
+  const kind = TYPES[it.type] ? it.type : 'note';
+  let body = '';
+  if (kind === 'activity'){
+    body = `
+      ${it.when ? `<div class="cmuted">${esc(it.when)}</div>` : ''}
+      <div class="ctitle">${esc(it.title || 'Untitled activity')}</div>
+      ${it.place ? `<div class="cline">${esc(it.place)}${mapLink(it.place)}</div>` : ''}
+      ${it.hours ? `<div class="cmuted">${esc(it.hours)}</div>` : ''}`;
+  } else if (kind === 'travel'){
+    body = `
+      <div class="route">
+        <div class="end"><span class="time">${esc(it.fromTime || '—')}</span><span class="place">${esc(it.fromPlace)}</span></div>
+        <div class="mid">${MODE_ICON[it.mode] || '➜'}</div>
+        <div class="end to"><span class="time">${esc(it.toTime || '—')}${it.nextDay ? ' <small>+1</small>' : ''}</span><span class="place">${esc(it.toPlace)}</span></div>
+      </div>
+      ${it.service ? `<div class="cline">${esc(it.service)}</div>` : ''}
+      ${it.ref ? `<div class="cmuted">Booking ref: ${esc(it.ref)}</div>` : ''}`;
+  } else if (kind === 'stay'){
+    const nights = (isISODate(it.checkIn) && isISODate(it.checkOut))
+      ? Math.round((parseISO(it.checkOut) - parseISO(it.checkIn)) / 86400000) : 0;
+    body = `
+      <div class="ctitle">${esc(it.name || 'Hotel')}</div>
+      ${it.address ? `<div class="cline">${esc(it.address)}${mapLink(it.address)}</div>` : (it.name ? `<div class="cline">${mapLink(it.name)}</div>` : '')}
+      ${isISODate(it.checkOut) ? `<div class="cmuted">Until ${fmtShort(it.checkOut)} · ${nights} night${nights === 1 ? '' : 's'}</div>` : ''}
+      ${it.ref ? `<div class="cmuted">Booking ref: ${esc(it.ref)}</div>` : ''}`;
+  } else {
+    body = it.title ? `<div class="ctitle">${esc(it.title)}</div>` : '';
+  }
+  const label = kind === 'travel' ? (MODES[it.mode] || 'Travel').replace(/^\S+\s/, '') : TYPES[kind].label;
+  const st = it.status || 'default';
+  const statusBtn = kind === 'activity'
+    ? `<button class="small-btn status-btn ${st}" type="button" onclick="cycleStatus('${it.id}')" aria-label="Mark done or skipped">${{default:'To do', done:'✓ Done', skipped:'✕ Skipped'}[st]}</button>` : '';
+  return `
+    <article class="card ${kind}${st !== 'default' && kind === 'activity' ? ' is-' + st : ''}">
+      <div class="ctop"><div class="ckind">${label}</div></div>
+      ${body}
+      ${it.notes ? `<div class="cnotes">${esc(it.notes)}</div>` : ''}
+      <div class="cactions">
+        ${statusBtn}
+        <button class="small-btn" type="button" onclick="moveWithinDay('${it.id}',-1)" ${idx === 0 ? 'disabled' : ''} aria-label="Move up">↑</button>
+        <button class="small-btn" type="button" onclick="moveWithinDay('${it.id}',1)" ${idx === count - 1 ? 'disabled' : ''} aria-label="Move down">↓</button>
+        <button class="small-btn" type="button" onclick="startEdit('${it.id}')" aria-label="Edit">✎ Edit</button>
+      </div>
+    </article>`;
+}
+
+/* =====================================================================
+   5. EDITOR
+   ===================================================================== */
+function openDlg(id){ const d = document.getElementById(id); if (!d.open) d.showModal(); }
+function closeDlg(id){ const d = document.getElementById(id); if (d.open) d.close(); }
+
+// Step 1 of adding: choose what kind of item.
+function startAdd(){
+  document.getElementById('editorBody').innerHTML = `
+    <h3>Add to ${fmtShort(ui.selected)}</h3>
+    <div class="typepick">
+      ${Object.keys(TYPES).map(t => `<button type="button" class="t-${t}" onclick="newItem('${t}')">${TYPES[t].icon} ${TYPES[t].label}</button>`).join('')}
+    </div>`;
+  document.getElementById('editorFoot').innerHTML = `<button class="btn grow" type="button" onclick="closeDlg('editor')">Cancel</button>`;
+  openDlg('editor');
+}
+
+function newItem(type){
+  editing = { id: null, type, date: ui.selected, status: 'default' };
+  if (type === 'travel') editing.mode = 'bus';
+  if (type === 'stay'){ editing.checkIn = ui.selected; editing.checkOut = addDays(ui.selected, 1); }
+  showForm();
+}
+
+function startEdit(id){
+  const it = trip.items.find(i => i.id === id); if (!it) return;
+  editing = JSON.parse(JSON.stringify(it));   // edit a copy; only saved on "Save"
+  showForm();
+}
+
+function fieldHtml([key, label, kind, hint]){
+  const v = editing[key];
+  const id = 'f_' + key;
+  if (kind === 'textarea') return `<label for="${id}">${label}</label><textarea id="${id}" placeholder="${esc(hint)}">${esc(v)}</textarea>`;
+  if (kind === 'checkbox') return `<label class="check"><input id="${id}" type="checkbox" ${v ? 'checked' : ''}> ${label}</label>`;
+  if (kind === 'select') return `<label for="${id}">${label}</label><select id="${id}">${
+    Object.entries(MODES).map(([k, t]) => `<option value="${k}" ${v === k ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+  return `<label for="${id}">${label}</label><input id="${id}" type="${kind}" value="${esc(v)}" placeholder="${esc(hint)}">`;
+}
+
+function showForm(){
+  const isNew = !editing.id;
+  const dayPicker = editing.type === 'stay' ? '' : `
+    <label for="f_date">Day</label>
+    <select id="f_date">${tripDates().map(d => `<option value="${d}" ${d === editing.date ? 'selected' : ''}>${fmtShort(d)}</option>`).join('')}</select>`;
+  document.getElementById('editorBody').innerHTML = `
+    <h3>${isNew ? 'New' : 'Edit'} ${TYPES[editing.type].label.toLowerCase()}</h3>
+    ${FIELDS[editing.type].map(fieldHtml).join('')}
+    ${dayPicker}`;
+  document.getElementById('editorFoot').innerHTML = `
+    ${isNew ? '' : `<button class="btn danger" type="button" onclick="deleteItem()">Delete</button>
+                    <button class="btn" type="button" onclick="duplicateItem()">Duplicate</button>`}
+    <button class="btn grow" type="button" onclick="closeDlg('editor')">Cancel</button>
+    <button class="btn primary grow" type="button" onclick="saveItem()">Save</button>`;
+  openDlg('editor');
+}
+
+// Copy the form back into the `editing` object.
+function readForm(){
+  FIELDS[editing.type].forEach(([key, , kind]) => {
+    const el = document.getElementById('f_' + key);
+    editing[key] = kind === 'checkbox' ? el.checked : el.value.trim();
+  });
+  const dateEl = document.getElementById('f_date');
+  if (dateEl) editing.date = dateEl.value;
+}
+
+function saveItem(){
+  readForm();
+  if (editing.type === 'stay'){
+    if (!isISODate(editing.checkIn) || !isISODate(editing.checkOut)) return alert('Please fill in both dates.');
+    if (editing.checkOut <= editing.checkIn) return alert('Check-out needs to be after check-in.');
+    if (editing.checkIn < trip.trip.start || editing.checkIn > trip.trip.end) return alert('Check-in needs to be within the trip dates.');
+    editing.date = editing.checkIn;   // a stay always shows on its check-in day
+  }
+  const old = editing.id ? trip.items.find(i => i.id === editing.id) : null;
+  if (!old){
+    editing.id = newId();
+    editing.order = nextOrder(editing.date);
+    trip.items.push(editing);
+  } else {
+    const oldDate = old.date;
+    if (oldDate !== editing.date) editing.order = nextOrder(editing.date); // moved: goes to the end of the new day
+    Object.assign(old, editing);
+    renumber(oldDate);
+  }
+  renumber(editing.date);
+  saveTrip();
+  closeDlg('editor');
+  if (editing.date !== ui.selected) selectDay(editing.date); else renderDay();
+  renderStrip();
+}
+
+function deleteItem(){
+  if (!confirm('Delete this item? This can\'t be undone.')) return;
+  const date = trip.items.find(i => i.id === editing.id).date;
+  trip.items = trip.items.filter(i => i.id !== editing.id);
+  renumber(date); saveTrip(); closeDlg('editor'); renderDay();
+}
+
+function duplicateItem(){
+  readForm();
+  const copy = JSON.parse(JSON.stringify(editing));
+  copy.id = newId(); copy.status = 'default';
+  if (copy.type === 'stay') copy.date = copy.checkIn;
+  copy.order = nextOrder(copy.date);
+  trip.items.push(copy); saveTrip(); closeDlg('editor');
+  selectDay(copy.date); renderStrip();
+}
+
+/* ---------- City for a day ---------- */
+function openCity(){
+  const cur = cityOf(ui.selected);
+  document.getElementById('citySelect').innerHTML = `<option value="">(none)</option>` +
+    Object.entries(trip.cities).map(([k, c]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+  openDlg('cityDlg');
+}
+function saveCity(){
+  const v = document.getElementById('citySelect').value;
+  trip.days[ui.selected] = Object.assign({}, trip.days[ui.selected], { city: v });
+  saveTrip(); closeDlg('cityDlg'); renderStrip(); renderDay();
+}
+
+/* =====================================================================
+   6. SETTINGS, BACKUP, PRINT
+   ===================================================================== */
+function openSettings(){
+  document.getElementById('sName').value = trip.trip.name || '';
+  document.getElementById('sStart').value = trip.trip.start;
+  document.getElementById('sEnd').value = trip.trip.end;
+  document.getElementById('versionText').textContent = APP_VERSION;
+  document.getElementById('backupInfo').textContent = ui.lastBackup
+    ? `Last backup: ${new Date(ui.lastBackup).toLocaleString('en-GB', {dateStyle:'medium', timeStyle:'short'})}` +
+      (needsBackup() ? ' — there are changes since then.' : ' — up to date.')
+    : 'No backup saved from this phone yet.';
+  const info = document.getElementById('storageInfo');
+  info.textContent = 'Checking storage…';
+  if (navigator.storage && navigator.storage.persisted){
+    navigator.storage.persisted().then(p => {
+      info.textContent = p ? 'Storage: protected (the phone won\'t clear it to save space).'
+                           : 'Storage: not yet protected — install the app to the home screen to protect it.';
+    });
+  } else info.textContent = '';
+  openDlg('settingsDlg');
+}
+
+function saveTripDetails(){
+  const name = document.getElementById('sName').value.trim();
+  const start = document.getElementById('sStart').value, end = document.getElementById('sEnd').value;
+  if (!isISODate(start) || !isISODate(end) || end < start) return alert('Please check the dates — the last day must be on or after the first.');
+  const outside = trip.items.filter(i => i.date < start || i.date > end);
+  if (outside.length) return alert(`${outside.length} item(s) are on days outside those dates. Move them first, then change the dates.`);
+  trip.trip.name = name || 'Trip'; trip.trip.start = start; trip.trip.end = end;
+  if (ui.selected < start || ui.selected > end) ui.selected = start;
+  saveTrip(); saveUI(); renderAll(); closeDlg('settingsDlg');
+}
+
+const needsBackup = () => !ui.lastBackup || (trip.updated && trip.updated > ui.lastBackup);
+function updateBackupDot(){ document.getElementById('backupDot').classList.toggle('hidden', !needsBackup()); }
+
+// Save the trip as a .json file. Tries the phone's share sheet first
+// (so it can go straight to Drive, email, etc.), else a normal download.
+async function exportTrip(){
+  const safe = (trip.trip.name || 'trip').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const stamp = new Date().toISOString().slice(0,16).replace(/[-:T]/g, '');
+  const name = `${safe}-trip-${stamp}.json`;
+  const text = JSON.stringify(trip, null, 2);
+  const markDone = () => { ui.lastBackup = new Date().toISOString(); saveUI(); updateBackupDot(); openSettings(); };
+  try {
+    // Shared as .txt: Chrome on Android won't share .json files (found in the
+    // drill apps, Nov 2026). The contents are the same; Import takes .txt too.
+    const file = new File([text], name.replace(/\.json$/, '.txt'), { type: 'text/plain' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })){
+      await navigator.share({ files: [file], title: name });
+      return markDone();
+    }
+  } catch(e){ if (e && e.name === 'AbortError') return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  markDone();
+}
+
+function pickImportFile(){ document.getElementById('importFile').click(); }
+
+function importFromFile(input){
+  const file = input.files && input.files[0]; input.value = '';
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    let data;
+    try { data = JSON.parse(reader.result); } catch(e){ return alert('That file isn\'t a trip file (it couldn\'t be read).'); }
+    const problem = validateTrip(data);
+    if (problem) return alert('That file can\'t be used: ' + problem);
+    if (trip && !confirm(`Replace the trip on this phone with "${data.trip.name}" from the file? Anything not in the file will be lost.`)) return;
+    trip = normaliseTrip(data);
+    ui.selected = (todayISO() >= trip.trip.start && todayISO() <= trip.trip.end) ? todayISO() : trip.trip.start;
+    ui.lastBackup = new Date().toISOString();   // what's on the phone now matches a file
+    writeJSON(STORE_KEY, trip); saveUI();
+    closeDlg('settingsDlg'); showApp();
+  };
+  reader.onerror = () => alert('That file couldn\'t be read.');
+  reader.readAsText(file);
+}
+
+// Returns a short reason if the data isn't a usable trip, or '' if it's fine.
+function validateTrip(d){
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return 'not a trip.';
+  if (d.schema !== SCHEMA) return 'it was made for a different version of the app.';
+  if (!d.trip || !isISODate(d.trip.start) || !isISODate(d.trip.end) || d.trip.end < d.trip.start) return 'the trip dates are missing or wrong.';
+  if (!Array.isArray(d.items)) return 'it has no list of items.';
+  for (const it of d.items){
+    if (!it || !TYPES[it.type] || !isISODate(it.date)) return 'one of the items is damaged.';
+  }
+  return '';
+}
+// Fill in anything optional that's missing, and make sure every id is unique.
+function normaliseTrip(d){
+  d.cities = d.cities || {}; d.days = d.days || {};
+  const seen = new Set();
+  d.items.forEach(it => {
+    if (!it.id || seen.has(it.id)) it.id = newId();
+    seen.add(it.id);
+    if (it.type === 'activity' && !it.status) it.status = 'default';
+  });
+  return d;
+}
+
+function createEmptyTrip(){
+  const name = document.getElementById('wName').value.trim() || 'Trip';
+  const start = document.getElementById('wStart').value, end = document.getElementById('wEnd').value;
+  if (!isISODate(start) || !isISODate(end) || end < start) return alert('Please choose the first and last days.');
+  trip = { schema: SCHEMA, trip: { name, start, end }, cities: {}, days: {}, items: [] };
+  ui.selected = start; saveTrip(); saveUI(); showApp();
+}
+
+// Build a plain, black-and-white list of the whole trip, then print it.
+function printPlan(){
+  const line = (label, text) => text ? `<div class="pitem"><span class="pkind">${label}:</span> ${text}</div>` : '';
+  const out = tripDates().map(d => {
+    const items = itemsOn(d).map(it => {
+      let txt = '';
+      if (it.type === 'activity') txt = line([it.when, 'Activity'].filter(Boolean)[0], esc([it.title, it.place].filter(Boolean).join(' — ')) + (it.hours ? ` (${esc(it.hours)})` : '') + (it.status === 'done' ? ' ✓' : it.status === 'skipped' ? ' (skipped)' : ''));
+      if (it.type === 'travel') txt = line((MODES[it.mode] || 'Travel').replace(/^\S+\s/, ''),
+        esc(`${it.fromPlace || ''} ${it.fromTime || ''} → ${it.toPlace || ''} ${it.toTime || ''}${it.nextDay ? ' (+1 day)' : ''}`) +
+        (it.service ? ` · ${esc(it.service)}` : '') + (it.ref ? ` · Ref ${esc(it.ref)}` : ''));
+      if (it.type === 'stay') txt = line('Stay', esc(it.name) + (isISODate(it.checkOut) ? ` (until ${fmtShort(it.checkOut)})` : '') + (it.address ? ` · ${esc(it.address)}` : '') + (it.ref ? ` · Ref ${esc(it.ref)}` : ''));
+      if (it.type === 'note') txt = line('Note', esc(it.title || ''));
+      return txt + (it.notes ? `<div class="pnotes">${esc(it.notes)}</div>` : '');
+    }).join('');
+    const stays = stayLinesFor(d).map(l => `<div class="pstay">${l}</div>`).join('');
+    const city = cityName(cityOf(d));
+    return `<div class="pday"><div class="pdate">${fmtLong(d)}${city ? ` <span class="pcity">· ${esc(city)}</span>` : ''}</div>${stays}${items || '<div class="pitem">—</div>'}</div>`;
+  }).join('');
+  document.getElementById('printView').innerHTML =
+    `<h1>${esc(trip.trip.name)}: ${fmtLong(trip.trip.start)} – ${fmtLong(trip.trip.end)}</h1>${out}`;
+  closeDlg('settingsDlg');
+  setTimeout(() => window.print(), 50);
+}
+
+/* =====================================================================
+   7. WEATHER — optional extra; needs a connection, cached for offline
+   ===================================================================== */
+const WX = { 0:'☀', 1:'🌤', 2:'⛅', 3:'☁', 45:'🌫', 48:'🌫', 51:'🌦', 53:'🌦', 55:'🌧', 61:'🌦', 63:'🌧', 65:'🌧',
+             71:'🌨', 73:'🌨', 75:'❄', 80:'🌦', 81:'🌧', 82:'⛈', 95:'⛈', 96:'⛈', 99:'⛈' };
+let weatherCache = {};
+
+function weatherHtml(date){
+  const c = cityOf(date), w = weatherCache[c];
+  if (!w || !w.daily) return '';
+  const i = w.daily.time.indexOf(date);
+  if (i < 0) return '';
+  const fetched = new Date(w.fetchedAt).toLocaleString('en-GB', {weekday:'short', hour:'2-digit', minute:'2-digit'});
+  return `<div class="weather"><span class="wicon">${WX[w.daily.code[i]] || '🌡'}</span>
+    <div><div>${Math.round(w.daily.max[i])}° / ${Math.round(w.daily.min[i])}°C · ☂ ${w.daily.rain[i] == null ? '–' : w.daily.rain[i] + '%'}</div>
+    <div class="wsmall">Forecast for ${esc(cityName(c))}, updated ${fetched}</div></div></div>`;
+}
+
+async function maybeFetchWeather(date){
+  const c = cityOf(date), info = trip.cities[c];
+  if (!info || info.lat == null || !navigator.onLine) return;
+  const ahead = (parseISO(date) - parseISO(todayISO())) / 86400000;
+  if (ahead < 0 || ahead > 15) return;                         // forecasts only reach ~16 days
+  const w = weatherCache[c];
+  if (w && Date.now() - w.fetchedAt < 3 * 3600 * 1000) return;  // fresh enough (3 hours)
+  try {
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${info.lat}&longitude=${info.lon}` +
+      `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=16`;
+    const res = await fetch(url); if (!res.ok) return;
+    const j = await res.json(), dl = j.daily || {};
+    weatherCache[c] = { fetchedAt: Date.now(), daily: { time: dl.time || [], code: dl.weather_code || [],
+      max: dl.temperature_2m_max || [], min: dl.temperature_2m_min || [], rain: dl.precipitation_probability_max || [] } };
+    writeJSON(WEATHER_KEY, weatherCache);
+    if (ui.selected === date){ const slot = document.getElementById('weatherSlot'); if (slot) slot.innerHTML = weatherHtml(date); }
+  } catch(e){ /* offline or the service is down — just show nothing */ }
+}
+
+/* =====================================================================
+   8. START-UP
+   ===================================================================== */
+function showApp(){
+  document.getElementById('welcome').classList.add('hidden');
+  ['appHeader','dayView','addBtn'].forEach(id => document.getElementById(id).classList.remove('hidden'));
+  if (!ui.selected || ui.selected < trip.trip.start || ui.selected > trip.trip.end) ui.selected = trip.trip.start;
+  renderAll();
+}
+function showWelcome(){
+  document.getElementById('welcome').classList.remove('hidden');
+  ['appHeader','dayView','addBtn'].forEach(id => document.getElementById(id).classList.add('hidden'));
+}
+
+(function start(){
+  ui = readJSON(UI_KEY, {});
+  weatherCache = readJSON(WEATHER_KEY, {});
+  const stored = readJSON(STORE_KEY, null);
+  trip = stored && !validateTrip(stored) ? normaliseTrip(stored) : null;
+  if (trip){
+    const t = todayISO();
+    if (t >= trip.trip.start && t <= trip.trip.end) ui.selected = t;   // during the trip, open on today
+    showApp();
+  } else showWelcome();
+  requestPersistentStorage();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+// Service worker: keeps a copy of the app's own files so it opens with no
+// connection. Your trip data is NOT here — that lives in the page's storage.
+// Keep CACHE_VERSION in sync with APP_VERSION in index.html.
+const CACHE_VERSION = 'v261222.001';
+const CACHE = 'trip-planner-' + CACHE_VERSION;
+const FILES = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
+
+self.addEventListener('install', e => {
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));
+});
+
+// Remove copies left by older versions.
+self.addEventListener('activate', e => {
+  e.waitUntil(caches.keys()
+    .then(keys => Promise.all(keys.filter(k => k.startsWith('trip-planner-') && k !== CACHE).map(k => caches.delete(k))))
+    .then(() => self.clients.claim()));
+});
+
+// App files: use the saved copy. Anything else (the weather service): go to
+// the network as normal, and let the page cope if there's no connection.
+self.addEventListener('fetch', e => {
+  const url = new URL(e.request.url);
+  if (e.request.method !== 'GET' || url.origin !== location.origin) return;
+  e.respondWith(caches.match(e.request, { ignoreSearch: true })
+    .then(hit => hit || fetch(e.request)));
+});
