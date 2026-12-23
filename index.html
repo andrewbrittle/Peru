@@ -9,7 +9,8 @@
 <script>
   // Apply the saved theme before the page draws (auto / light / dark).
   (function(){ var t = 'auto';
-    try { t = (JSON.parse(localStorage.getItem('tripPlanner.ui')) || {}).theme || 'auto'; } catch(e){}
+    var where = location.pathname.replace(/[^\/]*$/, '');   // same key as UI_KEY, below
+    try { t = (JSON.parse(localStorage.getItem('tripPlanner' + where + 'ui') || localStorage.getItem('tripPlanner.ui')) || {}).theme || 'auto'; } catch(e){}
     document.documentElement.setAttribute('data-theme', t); })();
 </script>
 <link rel="icon" href="icon-192.png">
@@ -17,7 +18,8 @@
   TRIP PLANNER — an editable, offline trip plan that lives entirely on the phone.
 
   How it fits together (read top to bottom):
-    1. STORAGE   – the whole trip is ONE JSON document in localStorage.
+    1. STORAGE   – the whole trip is ONE JSON document in localStorage, kept
+                   separately for each folder the app is published in.
     2. DATES     – helpers that treat dates as plain "YYYY-MM-DD" strings
                    (no time zones, so a day never shifts by accident).
     3. ITEMS     – the four item types (activity, travel, stay, note) and the
@@ -25,7 +27,7 @@
     4. RENDERING – draws the day strip and the selected day from the data.
     5. EDITOR    – the pop-up form for adding/editing an item.
     6. SETTINGS  – trip dates, backup (export/import), print, version.
-    7. WEATHER   – optional; only when online, cached for offline use.
+    7. WEATHER   – and finding places; only when online, forecasts cached.
     8. START-UP  – loads the trip (or shows the welcome screen).
 
   Nothing in this file contains personal trip data. The trip arrives by
@@ -128,6 +130,12 @@ main{padding:4px 16px 120px;max-width:720px;margin:0 auto}
 .status-btn{font-weight:700;padding:0 10px;margin-right:auto}
 .status-btn.done{background:var(--done);color:#fff;border-color:var(--done)}
 .status-btn.skipped{background:var(--skipped);color:#fff;border-color:var(--skipped)}
+.notice{background:var(--card);border:2px solid var(--accent);border-radius:var(--radius);padding:10px 14px;margin:0 0 12px;font-size:15px}
+.notice p{margin:2px 0 6px}
+.notice .btn{margin:4px 6px 0 0;min-height:44px}
+.found{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.found button{text-align:left;border:1px solid var(--line);background:var(--card);border-radius:12px;min-height:48px;padding:6px 12px}
+.found small{display:block;color:var(--muted)}
 .empty{color:var(--muted);text-align:center;padding:24px 8px}
 .daynav{display:flex;justify-content:space-between;gap:10px;margin-top:16px}
 .daynav button{flex:1;border:1px solid var(--line);background:var(--card);border-radius:12px;min-height:48px}
@@ -154,7 +162,9 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 .typepick .t-note{border-left-color:var(--note)}
 .check{display:flex;align-items:center;gap:10px;margin-top:14px;font-weight:600}
 .check input{width:24px;height:24px}
-.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.row2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.row2 input{min-width:0;padding-left:8px;padding-right:6px}
+@media (max-width:380px){ .row2{grid-template-columns:minmax(0,1fr);gap:0} }
 .setting-block{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px;margin:12px 0}
 .setting-block p{margin:4px 0;font-size:14px;color:var(--muted)}
 .setting-block .btn{margin:6px 6px 0 0}
@@ -169,7 +179,8 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 /* ---------- Print view (only visible when printing) ---------- */
 #printView{display:none}
 @media print{
-  body{background:#fff;color:#000}
+  :root,:root[data-theme]{color-scheme:light}
+  html,body{background:#fff !important;color:#000}
   header,main,.fab,dialog,#welcome{display:none !important}
   #printView{display:block;font-family:Arial,sans-serif;font-size:11pt;color:#000}
   #printView h1{font-size:18pt;margin:0 0 4pt}
@@ -211,7 +222,8 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 <!-- Shown only when there is no trip stored yet -->
 <section id="welcome" class="welcome hidden">
   <h1>Trip planner</h1>
-  <p>Load a trip file to get started. Everything stays on this phone — nothing is sent anywhere.</p>
+  <p>Load a trip file to get started. Your plan stays on this phone. Only the weather and place search go online, and they send just the name or position of a town.</p>
+  <div id="rescueWelcome"></div>
   <button class="btn primary" type="button" onclick="pickImportFile()">Import a trip file</button>
   <div class="setting-block">
     <p><strong>Or start an empty trip</strong></p>
@@ -243,10 +255,25 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
   <div class="dlg-foot" id="editorFoot"></div>
 </form></dialog>
 
-<!-- City picker -->
+<!-- Place picker: choose a town for the day, or add a new one -->
 <dialog id="cityDlg"><form method="dialog" onsubmit="return false">
-  <div class="dlg"><h3>Where are you this day?</h3><p class="cmuted">Used for the weather.</p>
-    <select id="citySelect"></select></div>
+  <div class="dlg"><h3>Where are you?</h3><p class="cmuted">Shown on the day, and used for the weather.</p>
+    <label for="citySelect">Place</label>
+    <select id="citySelect" onchange="cityChanged()"></select>
+    <p id="cityHint" class="cmuted"></p>
+    <label for="cityUntil">For</label>
+    <select id="cityUntil"></select>
+    <div class="setting-block">
+      <label for="cityNew" style="margin-top:0">Add a place</label>
+      <input id="cityNew" placeholder="e.g. Aguas Calientes" autocomplete="off" enterkeyhint="search"
+        onkeydown="if (event.key === 'Enter'){ event.preventDefault(); findPlace(); }">
+      <button class="btn" type="button" onclick="findPlace()">Find it</button>
+      <button class="btn" type="button" onclick="addPlaceByName()">Add just the name</button>
+      <p id="cityMsg"></p>
+      <div id="cityFound" class="found"></div>
+    </div>
+    <button id="cityRemove" class="btn danger" type="button" onclick="removePlace()">Remove this place from the list</button>
+  </div>
   <div class="dlg-foot">
     <button class="btn grow" type="button" onclick="closeDlg('cityDlg')">Cancel</button>
     <button class="btn primary grow" type="button" onclick="saveCity()">Save</button>
@@ -264,6 +291,12 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
         <div><label for="sEnd">Last day</label><input id="sEnd" type="date"></div>
       </div>
       <button class="btn" type="button" onclick="saveTripDetails()">Save trip details</button>
+    </div>
+    <div class="setting-block">
+      <p><strong>Move the whole trip</strong></p>
+      <p>If the dates change, this moves every item, stay and place together.</p>
+      <label for="sShift">New first day</label><input id="sShift" type="date">
+      <button class="btn" type="button" onclick="shiftTrip()">Move everything</button>
     </div>
     <div class="setting-block">
       <p><strong>Appearance</strong></p>
@@ -288,8 +321,10 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
       <button class="btn" type="button" onclick="printPlan('blank')">Calendar for scribbling</button>
       <p>The calendars show each day's place, the hotel on check-in days and (with the plan) a short line per item — no notes. Keep each item's "What" short for the best fit.</p>
     </div>
+    <div id="rescueSettings"></div>
     <div class="setting-block">
       <p id="storageInfo"></p>
+      <p>Weather and place search: <a class="maplink" href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>, with place names from <a class="maplink" href="https://www.geonames.org/" target="_blank" rel="noopener">GeoNames</a>.</p>
       <p>Version <span id="versionText"></span></p>
     </div>
   </div>
@@ -302,16 +337,24 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 'use strict';
 
 // Keep in sync with CACHE_VERSION in sw.js — bump both together.
-const APP_VERSION = 'v261223.001';
+const APP_VERSION = 'v261223.002';
 
-const STORE_KEY   = 'tripPlanner.trip';      // the trip document
-const WEATHER_KEY = 'tripPlanner.weather';   // cached forecasts, per city
-const UI_KEY      = 'tripPlanner.ui';        // selected day, last backup time
+// Every key starts with the folder the app is in (e.g. "tripPlanner/trip/peru/"),
+// so two trips published in two folders never share, or overwrite, their data.
+const KEY         = 'tripPlanner' + location.pathname.replace(/[^\/]*$/, '');
+const STORE_KEY   = KEY + 'trip';      // the trip document
+const WEATHER_KEY = KEY + 'weather';   // cached forecasts, per city
+const UI_KEY      = KEY + 'ui';        // selected day, last backup time, theme
+const DRAFT_KEY   = KEY + 'draft';     // an edit that hasn't been saved yet
+const RESCUE_KEY  = KEY + 'rescue';    // a stored trip that couldn't be opened
 const SCHEMA      = 1;
+const MAX_DAYS    = 366;               // a longer trip is almost certainly a mistyped year
 
 let trip = null;         // the whole trip document (see README for its shape)
 let ui = {};             // { selected: 'YYYY-MM-DD', lastBackup: ISO string }
 let editing = null;      // the item being edited in the dialog (a copy)
+let formStart = '';      // the form as it opened, to tell whether anything changed
+let drawnToday = '';     // the date that was "today" when the screen was last drawn
 
 /* =====================================================================
    1. STORAGE
@@ -319,6 +362,21 @@ let editing = null;      // the item being edited in the dialog (a copy)
 function readJSON(key, fallback){
   try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : fallback; }
   catch(e){ return fallback; }
+}
+function removeKey(key){ try { localStorage.removeItem(key); } catch(e){} }
+
+// Up to v261223.001 the keys had no folder in them. Move anything saved under
+// the old names across, once. The old copy goes only when the new one is safe.
+function moveOldKeys(){
+  try {
+    if (localStorage.getItem(STORE_KEY) !== null) return;
+    ['trip','weather','ui'].forEach(name => {
+      const old = 'tripPlanner.' + name, raw = localStorage.getItem(old);
+      if (raw === null) return;
+      localStorage.setItem(KEY + name, raw);
+      if (localStorage.getItem(KEY + name) === raw) localStorage.removeItem(old);
+    });
+  } catch(e){ /* no storage: nothing to move */ }
 }
 function writeJSON(key, value){
   try { localStorage.setItem(key, JSON.stringify(value)); return true; }
@@ -331,6 +389,18 @@ function saveTrip(){
 }
 function saveUI(){ writeJSON(UI_KEY, ui); }
 
+// If the app is open twice (say in Chrome and from the home screen), each copy
+// picks up what the other one saved, so neither overwrites it with an old plan.
+function pickUpOtherCopy(){
+  const stored = readJSON(STORE_KEY, null);
+  if (!stored || validateTrip(stored)) return;
+  if (trip && (stored.updated || '') <= (trip.updated || '')) return;   // nothing newer
+  trip = normaliseTrip(stored);
+  const other = readJSON(UI_KEY, {});
+  ui.lastBackup = other.lastBackup;
+  showApp();
+}
+
 // Ask Chrome to keep this app's data even when the phone is low on space.
 function requestPersistentStorage(){
   if (!(navigator.storage && navigator.storage.persist)) return;
@@ -340,14 +410,23 @@ function requestPersistentStorage(){
 /* =====================================================================
    2. DATES — always "YYYY-MM-DD" strings, worked out in UTC
    ===================================================================== */
-const isISODate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+// A real date: 2027-02-31 has the right shape but isn't one.
+const isISODate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && toISO(parseISO(s)) === s;
 function parseISO(s){ const [y,m,d] = s.split('-').map(Number); return new Date(Date.UTC(y, m-1, d)); }
-function toISO(dt){ return dt.toISOString().slice(0,10); }
+function toISO(dt){ return isNaN(dt) ? '' : dt.toISOString().slice(0,10); }
 function addDays(s, n){ const d = parseISO(s); d.setUTCDate(d.getUTCDate() + n); return toISO(d); }
 function todayISO(){ const n = new Date(); return toISO(new Date(Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()))); }
 function fmt(s, opts){ return parseISO(s).toLocaleDateString('en-GB', Object.assign({timeZone:'UTC'}, opts)); }
 const fmtLong  = s => fmt(s, {weekday:'long', day:'numeric', month:'long'});
 const fmtShort = s => fmt(s, {weekday:'short', day:'numeric', month:'short'});
+const daysBetween = (a, b) => Math.round((parseISO(b) - parseISO(a)) / 86400000);
+const isInTrip = d => d >= trip.trip.start && d <= trip.trip.end;
+// Why a first and last day can't be used, or '' if they're fine.
+function datesProblem(start, end){
+  if (!isISODate(start) || !isISODate(end) || end < start) return 'the last day must be on or after the first.';
+  const n = daysBetween(start, end) + 1;
+  return n > MAX_DAYS ? `that would be ${n.toLocaleString('en-GB')} days. Is the year right?` : '';
+}
 function tripDates(){
   const out = [];
   for (let d = trip.trip.start; d <= trip.trip.end; d = addDays(d, 1)) out.push(d);
@@ -366,6 +445,8 @@ const TYPES = {
 const MODES = {
   flight:'✈ Flight', bus:'🚌 Bus', train:'🚆 Train', taxi:'🚕 Taxi / transfer', boat:'⛴ Boat', walk:'🚶 Walk', other:'➜ Other'
 };
+// The name without its icon: "Taxi / transfer"
+const modeName = m => (MODES[m] || '➜ Travel').replace(/^\S+\s/, '');
 const MODE_ICON = { flight:'✈', bus:'🚌', train:'🚆', taxi:'🚕', boat:'⛴', walk:'🚶', other:'➜' };
 
 // Fields shown in the editor for each type: [key, label, input type, hint]
@@ -429,10 +510,15 @@ function cycleStatus(id){
   saveTrip(); renderDay();
 }
 
-// Lines derived from stays: "Staying at…" on the nights after check-in,
-// and "Check out…" on the departure day. These aren't items, just reminders.
-function stayLinesFor(date){
-  const lines = [];
+// Lines worked out from other days' items: overnight travel arriving today,
+// "Staying at…" on the nights after check-in, and "Check out…" on the
+// departure day. These aren't items, just reminders.
+function arrivalsOn(date){
+  return trip.items.filter(i => i.type === 'travel' && i.nextDay && addDays(i.date, 1) === date);
+}
+function dayLinesFor(date){
+  const lines = arrivalsOn(date).map(t =>
+    `${modeName(t.mode)} arrives${t.toTime ? ' ' + esc(t.toTime) : ''}: <strong>${esc(t.toPlace || 'next stop')}</strong>`);
   trip.items.filter(i => i.type === 'stay' && isISODate(i.checkIn) && isISODate(i.checkOut)).forEach(s => {
     if (date > s.checkIn && date < s.checkOut) lines.push(`Staying at <strong>${esc(s.name || 'hotel')}</strong>`);
     if (date === s.checkOut) lines.push(`Check out: <strong>${esc(s.name || 'hotel')}</strong>`);
@@ -461,21 +547,27 @@ function renderAll(){
 }
 
 function renderStrip(){
-  const today = todayISO();
+  const today = drawnToday = todayISO();
   document.getElementById('strip').innerHTML = tripDates().map(d => `
     <button type="button" class="chip${d === ui.selected ? ' sel' : ''}${d === today ? ' today' : ''}" data-date="${d}" onclick="selectDay('${d}')">
       <div class="wd">${fmt(d, {weekday:'short'})}</div>
       <div class="num">${fmt(d, {day:'numeric'})}</div>
       <div class="city">${esc(cityName(cityOf(d))) || '&nbsp;'}</div>
     </button>`).join('');
-  const sel = document.querySelector('.chip.sel');
-  if (sel) sel.scrollIntoView({inline:'center', block:'nearest'});
+  centreChip();
+}
+// Slide the strip so the chosen day is in the middle.
+function centreChip(){
+  const strip = document.getElementById('strip'), sel = strip.querySelector('.chip.sel');
+  if (!sel) return;
+  const a = strip.getBoundingClientRect(), b = sel.getBoundingClientRect();
+  strip.scrollLeft += (b.left + b.width / 2) - (a.left + a.width / 2);
 }
 
 function selectDay(d){
   ui.selected = d; saveUI();
   document.querySelectorAll('.chip').forEach(c => c.classList.toggle('sel', c.dataset.date === d));
-  renderDay();
+  centreChip(); renderDay();
   window.scrollTo({top:0});
 }
 
@@ -483,20 +575,44 @@ function renderDay(){
   const d = ui.selected, all = tripDates(), n = all.indexOf(d);
   const city = cityName(cityOf(d));
   const items = itemsOn(d);
-  const stays = stayLinesFor(d);
+  const lines = dayLinesFor(d);
   document.getElementById('dayView').innerHTML = `
+    ${noticesHtml()}
     <div class="dayhead">
       <div><h2>${fmtLong(d)}</h2><div class="sub">Day ${n + 1} of ${all.length}</div></div>
       <button class="city-btn" type="button" onclick="openCity()">📍 ${esc(city) || 'Set place'}</button>
     </div>
-    ${stays.length ? `<div class="staylines">${stays.map(l => `<div class="stayline">${l}</div>`).join('')}</div>` : ''}
+    ${lines.length ? `<div class="staylines">${lines.map(l => `<div class="stayline">${l}</div>`).join('')}</div>` : ''}
     <div id="weatherSlot">${weatherHtml(d)}</div>
-    ${items.length ? items.map((it, i) => cardHtml(it, i, items.length)).join('') : '<p class="empty">Nothing planned yet — tap ＋ Add.</p>'}
+    ${items.length ? items.map((it, i) => cardHtml(it, i, items.length)).join('') : `<p class="empty">${lines.length ? 'Nothing else planned' : 'Nothing planned yet'} — tap ＋ Add.</p>`}
     <div class="daynav">
       <button type="button" ${n > 0 ? `onclick="selectDay('${all[n-1]}')"` : 'disabled'}>‹ ${n > 0 ? fmtShort(all[n-1]) : ''}</button>
       <button type="button" ${n < all.length - 1 ? `onclick="selectDay('${all[n+1]}')"` : 'disabled'}>${n < all.length - 1 ? fmtShort(all[n+1]) : ''} ›</button>
     </div>`;
-  maybeFetchWeather(d);
+  fetchWeather();
+}
+
+// Things that need attention, above whichever day is showing.
+function noticesHtml(){
+  let html = '';
+  const draft = readDraft();
+  if (draft && !document.getElementById('editor').open){
+    html += `<div class="notice"><p><strong>Unfinished edit:</strong> ${esc(itemName(draft.item))}</p>
+      <button class="btn primary" type="button" onclick="resumeDraft()">Carry on</button>
+      <button class="btn" type="button" onclick="discardDraft()">Discard</button></div>`;
+  }
+  const outside = trip.items.filter(i => !isInTrip(i.date));
+  if (outside.length){
+    html += `<div class="notice"><p><strong>Outside the trip dates.</strong> Tap one to give it a new day:</p>
+      ${outside.map(i => `<button class="btn" type="button" onclick="startEdit('${i.id}')">${fmtShort(i.date)}: ${esc(itemName(i))}</button>`).join('')}</div>`;
+  }
+  return html;
+}
+// A few words that identify an item.
+function itemName(it){
+  if (it.type === 'travel') return `${modeName(it.mode)} ${it.fromPlace || ''} → ${it.toPlace || ''}`;
+  if (it.type === 'stay') return it.name || 'Hotel';
+  return it.title || (it.notes || '').slice(0, 40) || TYPES[it.type].label;
 }
 
 function cardHtml(it, idx, count){
@@ -522,13 +638,13 @@ function cardHtml(it, idx, count){
       ? Math.round((parseISO(it.checkOut) - parseISO(it.checkIn)) / 86400000) : 0;
     body = `
       <div class="ctitle">${esc(it.name || 'Hotel')}</div>
-      ${it.address ? `<div class="cline">${esc(it.address)}${mapLink(it.address)}</div>` : (it.name ? `<div class="cline">${mapLink(it.name)}</div>` : '')}
+      ${it.address ? `<div class="cline">${esc(it.address)}${mapLink(it.address)}</div>` : (it.name ? `<div class="cline">${mapLink([it.name, cityName(cityOf(it.date))].filter(Boolean).join(', '))}</div>` : '')}
       ${isISODate(it.checkOut) ? `<div class="cmuted">Until ${fmtShort(it.checkOut)} · ${nights} night${nights === 1 ? '' : 's'}</div>` : ''}
       ${it.ref ? `<div class="cmuted">Booking ref: ${esc(it.ref)}</div>` : ''}`;
   } else {
     body = it.title ? `<div class="ctitle">${esc(it.title)}</div>` : '';
   }
-  const label = kind === 'travel' ? (MODES[it.mode] || 'Travel').replace(/^\S+\s/, '') : TYPES[kind].label;
+  const label = kind === 'travel' ? modeName(it.mode) : TYPES[kind].label;
   const st = it.status || 'default';
   const statusBtn = kind === 'activity'
     ? `<button class="small-btn status-btn ${st}" type="button" onclick="cycleStatus('${it.id}')" aria-label="Mark done or skipped">${{default:'To do', done:'✓ Done', skipped:'✕ Skipped'}[st]}</button>` : '';
@@ -554,6 +670,7 @@ function closeDlg(id){ const d = document.getElementById(id); if (d.open) d.clos
 
 // Step 1 of adding: choose what kind of item.
 function startAdd(){
+  if (!okToLeaveDraft()) return;
   document.getElementById('editorBody').innerHTML = `
     <h3>Add to ${fmtShort(ui.selected)}</h3>
     <div class="typepick">
@@ -572,6 +689,9 @@ function newItem(type){
 
 function startEdit(id){
   const it = trip.items.find(i => i.id === id); if (!it) return;
+  const draft = readDraft();
+  if (draft && draft.item.id === id) return resumeDraft();   // carry on with the same one
+  if (!okToLeaveDraft()) return;
   editing = JSON.parse(JSON.stringify(it));   // edit a copy; only saved on "Save"
   showForm();
 }
@@ -590,7 +710,7 @@ function showForm(){
   const isNew = !editing.id;
   const dayPicker = editing.type === 'stay' ? '' : `
     <label for="f_date">Day</label>
-    <select id="f_date">${tripDates().map(d => `<option value="${d}" ${d === editing.date ? 'selected' : ''}>${fmtShort(d)}</option>`).join('')}</select>`;
+    <select id="f_date">${isInTrip(editing.date) ? '' : `<option value="${editing.date}" selected>${fmtShort(editing.date)} (outside the trip)</option>`}${tripDates().map(d => `<option value="${d}" ${d === editing.date ? 'selected' : ''}>${fmtShort(d)}</option>`).join('')}</select>`;
   document.getElementById('editorBody').innerHTML = `
     <h3>${isNew ? 'New' : 'Edit'} ${TYPES[editing.type].label.toLowerCase()}</h3>
     ${FIELDS[editing.type].map(fieldHtml).join('')}
@@ -598,9 +718,41 @@ function showForm(){
   document.getElementById('editorFoot').innerHTML = `
     ${isNew ? '' : `<button class="btn danger" type="button" onclick="deleteItem()">Delete</button>
                     <button class="btn" type="button" onclick="duplicateItem()">Duplicate</button>`}
-    <button class="btn grow" type="button" onclick="closeDlg('editor')">Cancel</button>
+    <button class="btn grow" type="button" onclick="cancelEdit()">Cancel</button>
     <button class="btn primary grow" type="button" onclick="saveItem()">Save</button>`;
   openDlg('editor');
+  readForm(); formStart = JSON.stringify(editing);
+}
+
+/* ---------- Unfinished edits ----------
+   Everything typed in the form is kept as a draft straight away. If the form
+   closes without Save or Cancel (the Back button, or the phone closing the app
+   while you look something up), the draft is offered again. */
+function readDraft(){
+  const d = readJSON(DRAFT_KEY, null);
+  return d && d.item && TYPES[d.item.type] && isISODate(d.item.date) ? d : null;
+}
+function keepDraft(){
+  if (!document.getElementById('f_notes')) return;   // still choosing the kind of item
+  readForm();
+  if (JSON.stringify(editing) === formStart) removeKey(DRAFT_KEY);
+  else writeJSON(DRAFT_KEY, { item: editing });
+}
+function resumeDraft(){
+  const d = readDraft(); if (!d) return;
+  editing = d.item; showForm();
+  formStart = '';   // it differs from what's saved, even if nothing more is typed
+}
+function discardDraft(){ removeKey(DRAFT_KEY); renderDay(); }
+// Before opening another form: is there an unfinished one that would be lost?
+function okToLeaveDraft(){
+  const d = readDraft(); if (!d) return true;
+  if (!confirm(`You have an unfinished edit (${itemName(d.item)}). Discard it?`)) return false;
+  discardDraft(); return true;
+}
+function cancelEdit(){
+  if (readDraft() && !confirm('Discard what you\'ve changed?')) return;
+  removeKey(DRAFT_KEY); closeDlg('editor');
 }
 
 // Copy the form back into the `editing` object.
@@ -613,14 +765,21 @@ function readForm(){
   if (dateEl) editing.date = dateEl.value;
 }
 
+// Why the form can't be saved yet, or '' if it's fine.
+function formProblem(){
+  if (editing.type === 'stay'){
+    if (!isISODate(editing.checkIn) || !isISODate(editing.checkOut)) return 'Please fill in both dates.';
+    if (editing.checkOut <= editing.checkIn) return 'Check-out needs to be after check-in.';
+    editing.date = editing.checkIn;   // a stay always shows on its check-in day
+    if (!isInTrip(editing.date)) return 'Check-in needs to be within the trip dates.';
+  }
+  return isInTrip(editing.date) ? '' : 'Please choose a day within the trip.';
+}
+
 function saveItem(){
   readForm();
-  if (editing.type === 'stay'){
-    if (!isISODate(editing.checkIn) || !isISODate(editing.checkOut)) return alert('Please fill in both dates.');
-    if (editing.checkOut <= editing.checkIn) return alert('Check-out needs to be after check-in.');
-    if (editing.checkIn < trip.trip.start || editing.checkIn > trip.trip.end) return alert('Check-in needs to be within the trip dates.');
-    editing.date = editing.checkIn;   // a stay always shows on its check-in day
-  }
+  const problem = formProblem();
+  if (problem) return alert(problem);
   const old = editing.id ? trip.items.find(i => i.id === editing.id) : null;
   if (!old){
     editing.id = newId();
@@ -633,7 +792,7 @@ function saveItem(){
     renumber(oldDate);
   }
   renumber(editing.date);
-  saveTrip();
+  saveTrip(); removeKey(DRAFT_KEY);
   closeDlg('editor');
   if (editing.date !== ui.selected) selectDay(editing.date); else renderDay();
   renderStrip();
@@ -641,32 +800,116 @@ function saveItem(){
 
 function deleteItem(){
   if (!confirm('Delete this item? This can\'t be undone.')) return;
-  const date = trip.items.find(i => i.id === editing.id).date;
+  const it = trip.items.find(i => i.id === editing.id);
   trip.items = trip.items.filter(i => i.id !== editing.id);
-  renumber(date); saveTrip(); closeDlg('editor'); renderDay();
+  if (it) renumber(it.date);
+  saveTrip(); removeKey(DRAFT_KEY); closeDlg('editor'); renderDay();
 }
 
 function duplicateItem(){
   readForm();
+  const problem = formProblem();
+  if (problem) return alert(problem);
   const copy = JSON.parse(JSON.stringify(editing));
   copy.id = newId(); copy.status = 'default';
-  if (copy.type === 'stay') copy.date = copy.checkIn;
   copy.order = nextOrder(copy.date);
-  trip.items.push(copy); saveTrip(); closeDlg('editor');
+  trip.items.push(copy); saveTrip(); removeKey(DRAFT_KEY); closeDlg('editor');
   selectDay(copy.date); renderStrip();
 }
 
-/* ---------- City for a day ---------- */
+/* ---------- Places ----------
+   trip.cities is the list of towns; trip.days says which one each day is in.
+   A town found online has a position, so it gets a forecast. One added by name
+   only (no signal, say) works the same but has no weather until it's found. */
+let found = [];          // the last search results
+let findCount = 0;       // so a slow, older search can't replace a newer one
+
 function openCity(){
-  const cur = cityOf(ui.selected);
-  document.getElementById('citySelect').innerHTML = `<option value="">(none)</option>` +
-    Object.entries(trip.cities).map(([k, c]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+  const from = ui.selected, rest = tripDates().filter(d => d > from);
+  fillCitySelect(cityOf(from));
+  document.getElementById('cityUntil').innerHTML = `<option value="${from}">Just ${fmtShort(from)}</option>` +
+    rest.map(d => `<option value="${d}">${fmtShort(from)} to ${fmtShort(d)}</option>`).join('');
+  document.getElementById('cityNew').value = '';
+  showFound([], '');
   openDlg('cityDlg');
 }
+function fillCitySelect(chosen){
+  document.getElementById('citySelect').innerHTML = `<option value="">(none)</option>` +
+    Object.keys(trip.cities).map(k => `<option value="${esc(k)}" ${k === chosen ? 'selected' : ''}>${esc(cityName(k))}</option>`).join('');
+  cityChanged();
+}
+function cityChanged(){
+  const k = document.getElementById('citySelect').value;
+  document.getElementById('cityHint').textContent = k && !hasPosition(trip.cities[k])
+    ? 'No weather for this one yet: when you\'re online, type its name below and tap Find it.' : '';
+  document.getElementById('cityRemove').classList.toggle('hidden', !k);
+}
+const hasPosition = c => !!c && Number.isFinite(c.lat) && Number.isFinite(c.lon);
+
 function saveCity(){
-  const v = document.getElementById('citySelect').value;
-  trip.days[ui.selected] = Object.assign({}, trip.days[ui.selected], { city: v });
+  const v = document.getElementById('citySelect').value, until = document.getElementById('cityUntil').value;
+  tripDates().filter(d => d >= ui.selected && d <= until).forEach(d => {
+    trip.days[d] = Object.assign({}, trip.days[d], { city: v });
+  });
   saveTrip(); closeDlg('cityDlg'); renderStrip(); renderDay();
+}
+
+function showFound(list, msg){
+  found = list; findCount++;
+  document.getElementById('cityMsg').textContent = msg;
+  document.getElementById('cityFound').innerHTML = list.map((r, n) =>
+    `<button type="button" onclick="addFound(${n})">${esc(r.name)}<small>${esc([r.admin1, r.country].filter(Boolean).join(', '))}</small></button>`).join('');
+}
+async function findPlace(){
+  const name = document.getElementById('cityNew').value.trim();
+  if (name.length < 2) return showFound([], 'Type the name of a town first.');
+  if (!navigator.onLine) return showFound([], 'You\'re offline. You can add just the name now, and find it later for the weather.');
+  showFound([], 'Looking…');
+  const mine = findCount;
+  try {
+    const res = await fetch('https://geocoding-api.open-meteo.com/v1/search?count=6&language=en&format=json&name=' + encodeURIComponent(name));
+    if (!res.ok) throw new Error(res.status);
+    const list = ((await res.json()).results || []).filter(r => r.name && Number.isFinite(r.latitude) && Number.isFinite(r.longitude));
+    if (mine !== findCount) return;
+    showFound(list, list.length ? 'Tap the right one:' : 'Nothing found. Check the spelling, or add just the name.');
+  } catch(e){
+    if (mine === findCount) showFound([], 'The search didn\'t work. Try again later, or add just the name.');
+  }
+}
+function addFound(n){
+  const r = found[n]; if (!r) return;
+  addPlace({ name: r.name, lat: r.latitude, lon: r.longitude }, [r.name, r.admin1 || r.country].filter(Boolean).join(', '));
+}
+function addPlaceByName(){
+  const name = document.getElementById('cityNew').value.trim();
+  if (!name) return showFound([], 'Type the name of a town first.');
+  addPlace({ name }, name);
+}
+// Add a town and choose it. The same name again: fill in a missing position, or
+// use the one that's there; a different town of that name gets a longer name.
+function addPlace(place, longName){
+  const same = Object.keys(trip.cities).find(k => cityName(k).toLowerCase() === place.name.toLowerCase());
+  let key = same;
+  if (same && hasPosition(place)){
+    const c = trip.cities[same];
+    if (!hasPosition(c)) Object.assign(c, { lat: place.lat, lon: place.lon });
+    else if (Math.abs(c.lat - place.lat) > .3 || Math.abs(c.lon - place.lon) > .3) key = null;
+  }
+  if (!key){
+    key = 'p' + newId();
+    trip.cities[key] = same ? Object.assign({}, place, { name: longName }) : place;
+  }
+  saveTrip(); fillCitySelect(key);
+  document.getElementById('cityNew').value = '';
+  showFound([], `${cityName(key)} is chosen above. Tap Save to use it.`);
+}
+function removePlace(){
+  const k = document.getElementById('citySelect').value; if (!k) return;
+  const used = Object.keys(trip.days).filter(d => trip.days[d] && trip.days[d].city === k);
+  if (!confirm(`Remove ${cityName(k)} from the list?` + (used.length ? ` It's set on ${used.length} day${used.length === 1 ? '' : 's'}, which will have no place.` : ''))) return;
+  used.forEach(d => { trip.days[d].city = ''; });
+  delete trip.cities[k];
+  saveTrip(); fillCitySelect(''); renderStrip(); renderDay();
 }
 
 /* =====================================================================
@@ -676,6 +919,8 @@ function openSettings(){
   document.getElementById('sName').value = trip.trip.name || '';
   document.getElementById('sStart').value = trip.trip.start;
   document.getElementById('sEnd').value = trip.trip.end;
+  document.getElementById('sShift').value = trip.trip.start;
+  showRescue('rescueSettings');
   document.getElementById('versionText').textContent = APP_VERSION;
   applyTheme();
   document.getElementById('backupInfo').textContent = ui.lastBackup
@@ -708,39 +953,85 @@ function applyTheme(){
 function saveTripDetails(){
   const name = document.getElementById('sName').value.trim();
   const start = document.getElementById('sStart').value, end = document.getElementById('sEnd').value;
-  if (!isISODate(start) || !isISODate(end) || end < start) return alert('Please check the dates — the last day must be on or after the first.');
-  const outside = trip.items.filter(i => i.date < start || i.date > end);
-  if (outside.length) return alert(`${outside.length} item(s) are on days outside those dates. Move them first, then change the dates.`);
+  const problem = datesProblem(start, end);
+  if (problem) return alert('Please check the dates — ' + problem);
+  // Only what these dates would newly leave out; anything already outside has its own notice.
+  const lost = trip.items.filter(i => isInTrip(i.date) && (i.date < start || i.date > end));
+  if (lost.length) return alert('These are on days outside those dates:\n\n' +
+    lost.slice(0, 8).map(i => `${fmtShort(i.date)}: ${itemName(i)}`).join('\n') + (lost.length > 8 ? `\n…and ${lost.length - 8} more` : '') +
+    '\n\nMove or delete them first. Or, if the whole trip has moved, use "Move the whole trip" below.');
   trip.trip.name = name || 'Trip'; trip.trip.start = start; trip.trip.end = end;
   if (ui.selected < start || ui.selected > end) ui.selected = start;
   saveTrip(); saveUI(); renderAll(); closeDlg('settingsDlg');
 }
 
+// Move everything by the same number of days.
+function shiftTrip(){
+  const to = document.getElementById('sShift').value;
+  if (!isISODate(to)) return alert('Please choose the new first day.');
+  const n = daysBetween(trip.trip.start, to);
+  if (!n) return alert('That\'s already the first day.');
+  const end = addDays(trip.trip.end, n), many = Math.abs(n);
+  if (!confirm(`Move the whole trip ${many} day${many === 1 ? '' : 's'} ${n > 0 ? 'later' : 'earlier'}?\n\n` +
+    `It will run ${fmt(to, {day:'numeric', month:'short', year:'numeric'})} – ${fmt(end, {day:'numeric', month:'short', year:'numeric'})}. ` +
+    'Dates written inside notes won\'t change.')) return;
+  trip.trip.start = to; trip.trip.end = end;
+  trip.items.forEach(i => {
+    i.date = addDays(i.date, n);
+    ['checkIn','checkOut'].forEach(k => { if (isISODate(i[k])) i[k] = addDays(i[k], n); });
+  });
+  const days = {};
+  Object.keys(trip.days).forEach(d => { if (isISODate(d)) days[addDays(d, n)] = trip.days[d]; });
+  trip.days = days;
+  ui.selected = addDays(ui.selected, n);
+  removeKey(DRAFT_KEY);   // it belongs to the old dates
+  saveTrip(); saveUI(); closeDlg('settingsDlg'); renderAll();
+}
+
 const needsBackup = () => !ui.lastBackup || (trip.updated && trip.updated > ui.lastBackup);
 function updateBackupDot(){ document.getElementById('backupDot').classList.toggle('hidden', !needsBackup()); }
 
-// Save the trip as a .json file. Tries the phone's share sheet first
-// (so it can go straight to Drive, email, etc.), else a normal download.
+const timeStamp = () => new Date().toISOString().slice(0,16).replace(/[-:T]/g, '');
 async function exportTrip(){
   const safe = (trip.trip.name || 'trip').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-  const stamp = new Date().toISOString().slice(0,16).replace(/[-:T]/g, '');
-  const name = `${safe}-trip-${stamp}.json`;
-  const text = JSON.stringify(trip, null, 2);
-  const markDone = () => { ui.lastBackup = new Date().toISOString(); saveUI(); updateBackupDot(); openSettings(); };
+  if (!await saveFile(JSON.stringify(trip, null, 2), `${safe}-trip-${timeStamp()}`)) return;
+  ui.lastBackup = new Date().toISOString(); saveUI(); updateBackupDot(); openSettings();
+}
+// Give the person a file. Tries the phone's share sheet first (so it can go
+// straight to Drive, email, etc.), else a normal download. False = cancelled.
+async function saveFile(text, name){
   try {
     // Shared as .txt: Chrome on Android won't share .json files (found in the
     // drill apps, Nov 2026). The contents are the same; Import takes .txt too.
-    const file = new File([text], name.replace(/\.json$/, '.txt'), { type: 'text/plain' });
+    const file = new File([text], name + '.txt', { type: 'text/plain' });
     if (navigator.canShare && navigator.canShare({ files: [file] })){
       await navigator.share({ files: [file], title: name });
-      return markDone();
+      return true;
     }
-  } catch(e){ if (e && e.name === 'AbortError') return; }
+  } catch(e){ if (e && e.name === 'AbortError') return false; }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  a.download = name + '.json'; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-  markDone();
+  return true;
+}
+
+/* ---------- A stored trip that can't be opened ----------
+   It's set aside untouched, and offered as a file, before anything new can be
+   saved in its place. */
+function showRescue(id){
+  let raw = null; try { raw = localStorage.getItem(RESCUE_KEY); } catch(e){}
+  document.getElementById(id).innerHTML = raw === null ? '' : `
+    <div class="notice"><p><strong>A trip saved on this phone couldn't be opened.</strong></p>
+      <p>Nothing has been deleted. Save a copy, so that it can be repaired.</p>
+      <button class="btn primary" type="button" onclick="saveFile(localStorage.getItem(RESCUE_KEY), 'unopened-trip-' + timeStamp())">Save a copy</button>
+      <button class="btn" type="button" onclick="removeRescue()">Remove it</button></div>`;
+}
+function removeRescue(){
+  if (!confirm('Remove the trip that couldn\'t be opened? If you haven\'t saved a copy, it will be gone.')) return;
+  removeKey(RESCUE_KEY);
+  if (!trip) removeKey(STORE_KEY);
+  showRescue('rescueWelcome'); showRescue('rescueSettings');
 }
 
 function pickImportFile(){ document.getElementById('importFile').click(); }
@@ -754,11 +1045,13 @@ function importFromFile(input){
     try { data = JSON.parse(reader.result); } catch(e){ return alert('That file isn\'t a trip file (it couldn\'t be read).'); }
     const problem = validateTrip(data);
     if (problem) return alert('That file can\'t be used: ' + problem);
-    if (trip && !confirm(`Replace the trip on this phone with "${data.trip.name}" from the file? Anything not in the file will be lost.`)) return;
+    if (trip && !confirm(`Replace the trip on this phone with "${data.trip.name || 'Trip'}" from the file? Anything not in the file will be lost.`)) return;
     trip = normaliseTrip(data);
     ui.selected = (todayISO() >= trip.trip.start && todayISO() <= trip.trip.end) ? todayISO() : trip.trip.start;
+    removeKey(DRAFT_KEY);
+    saveTrip();
     ui.lastBackup = new Date().toISOString();   // what's on the phone now matches a file
-    writeJSON(STORE_KEY, trip); saveUI();
+    saveUI();
     closeDlg('settingsDlg'); showApp();
   };
   reader.onerror = () => alert('That file couldn\'t be read.');
@@ -769,29 +1062,44 @@ function importFromFile(input){
 function validateTrip(d){
   if (!d || typeof d !== 'object' || Array.isArray(d)) return 'not a trip.';
   if (d.schema !== SCHEMA) return 'it was made for a different version of the app.';
-  if (!d.trip || !isISODate(d.trip.start) || !isISODate(d.trip.end) || d.trip.end < d.trip.start) return 'the trip dates are missing or wrong.';
+  if (!d.trip) return 'the trip dates are missing.';
+  const dates = datesProblem(d.trip.start, d.trip.end);
+  if (dates) return 'the trip dates are wrong — ' + dates;
   if (!Array.isArray(d.items)) return 'it has no list of items.';
   for (const it of d.items){
     if (!it || !TYPES[it.type] || !isISODate(it.date)) return 'one of the items is damaged.';
   }
   return '';
 }
-// Fill in anything optional that's missing, and make sure every id is unique.
+// Fill in anything optional that's missing, and tidy what the rest relies on:
+// safe, unique ids; towns with names; a stay on its check-in day; and each
+// day's items numbered 1,2,3… in the order they were in.
 function normaliseTrip(d){
-  d.cities = d.cities || {}; d.days = d.days || {};
-  const seen = new Set();
-  d.items.forEach(it => {
-    if (!it.id || seen.has(it.id)) it.id = newId();
-    seen.add(it.id);
-    if (it.type === 'activity' && !it.status) it.status = 'default';
+  const isObject = o => o && typeof o === 'object' && !Array.isArray(o);
+  if (!isObject(d.cities)) d.cities = {};
+  if (!isObject(d.days)) d.days = {};
+  Object.keys(d.cities).forEach(k => {
+    if (!isObject(d.cities[k])) d.cities[k] = {};
+    if (!d.cities[k].name) d.cities[k].name = k;
   });
+  const seen = new Set(), byDay = {};
+  d.items.forEach(it => {
+    if (!/^[\w-]+$/.test(it.id || '') || seen.has(it.id)) it.id = newId();
+    seen.add(it.id);
+    if (it.type === 'activity' && !['default','done','skipped'].includes(it.status)) it.status = 'default';
+    if (it.type === 'stay' && isISODate(it.checkIn)) it.date = it.checkIn;
+    (byDay[it.date] = byDay[it.date] || []).push(it);
+  });
+  Object.values(byDay).forEach(list =>
+    list.sort((a,b) => (a.order||0) - (b.order||0)).forEach((it, n) => { it.order = n + 1; }));
   return d;
 }
 
 function createEmptyTrip(){
   const name = document.getElementById('wName').value.trim() || 'Trip';
   const start = document.getElementById('wStart').value, end = document.getElementById('wEnd').value;
-  if (!isISODate(start) || !isISODate(end) || end < start) return alert('Please choose the first and last days.');
+  const problem = datesProblem(start, end);
+  if (problem) return alert('Please choose the first and last days — ' + problem);
   trip = { schema: SCHEMA, trip: { name, start, end }, cities: {}, days: {}, items: [] };
   ui.selected = start; saveTrip(); saveUI(); showApp();
 }
@@ -817,16 +1125,16 @@ function printListHtml(){
     const items = itemsOn(d).map(it => {
       let txt = '';
       if (it.type === 'activity') txt = line([it.when, 'Activity'].filter(Boolean)[0], esc([it.title, it.place].filter(Boolean).join(' — ')) + (it.hours ? ` (${esc(it.hours)})` : '') + (it.status === 'done' ? ' ✓' : it.status === 'skipped' ? ' (skipped)' : ''));
-      if (it.type === 'travel') txt = line((MODES[it.mode] || 'Travel').replace(/^\S+\s/, ''),
+      if (it.type === 'travel') txt = line(modeName(it.mode),
         esc(`${it.fromPlace || ''} ${it.fromTime || ''} → ${it.toPlace || ''} ${it.toTime || ''}${it.nextDay ? ' (+1 day)' : ''}`) +
         (it.service ? ` · ${esc(it.service)}` : '') + (it.ref ? ` · Ref ${esc(it.ref)}` : ''));
       if (it.type === 'stay') txt = line('Stay', esc(it.name) + (isISODate(it.checkOut) ? ` (until ${fmtShort(it.checkOut)})` : '') + (it.address ? ` · ${esc(it.address)}` : '') + (it.ref ? ` · Ref ${esc(it.ref)}` : ''));
       if (it.type === 'note') txt = line('Note', esc(it.title || ''));
       return txt + (it.notes ? `<div class="pnotes">${esc(it.notes)}</div>` : '');
     }).join('');
-    const stays = stayLinesFor(d).map(l => `<div class="pstay">${l}</div>`).join('');
+    const lines = dayLinesFor(d).map(l => `<div class="pstay">${l}</div>`).join('');
     const city = cityName(cityOf(d));
-    return `<div class="pday"><div class="pdate">${fmtLong(d)}${city ? ` <span class="pcity">· ${esc(city)}</span>` : ''}</div>${stays}${items || '<div class="pitem">—</div>'}</div>`;
+    return `<div class="pday"><div class="pdate">${fmtLong(d)}${city ? ` <span class="pcity">· ${esc(city)}</span>` : ''}</div>${lines}${items || (lines ? '' :  '<div class="pitem">—</div>')}</div>`;
   }).join('');
   return `<h1>${esc(trip.trip.name)}: ${fmtLong(trip.trip.start)} – ${fmtLong(trip.trip.end)}</h1>${out}`;
 }
@@ -859,14 +1167,15 @@ function printCalendarHtml(blank){
     const hotels = items.filter(i => i.type === 'stay').map(i => `<div class="chotel">${esc(i.name || 'Hotel')}</div>`).join('');
     let lines = '';
     if (!blank){
-      const parts = items.filter(i => i.type !== 'stay' && !(i.type === 'activity' && i.status === 'skipped')).map(it => {
+      const arrivals = arrivalsOn(d).map(t => `<div class="citem">${esc(modeName(t.mode).split(' ')[0])} arrives${t.toTime ? ' ' + esc(t.toTime) : ''} ${esc(t.toPlace || '')}</div>`);
+      const parts = arrivals.concat(items.filter(i => i.type !== 'stay' && !(i.type === 'activity' && i.status === 'skipped')).map(it => {
         if (it.type === 'travel'){
-          const how = (MODES[it.mode] || 'Travel').replace(/^\S+\s/, '').split(' ')[0];
+          const how = modeName(it.mode).split(' ')[0];
           return `<div class="citem">${esc(how)}${it.fromTime ? ' ' + esc(it.fromTime) : ''} ${esc(it.fromPlace || '')} → ${esc(it.toPlace || '')}</div>`;
         }
         if (it.type === 'note') return it.title ? `<div class="citem cnote">${esc(it.title)}</div>` : '';
         return `<div class="citem">${esc(it.title || '')}</div>`;
-      }).filter(Boolean);
+      }).filter(Boolean));
       lines = parts.slice(0, maxItems).join('') +
         (parts.length > maxItems ? `<div class="cmore">+${parts.length - maxItems} more</div>` : '');
     }
@@ -887,15 +1196,16 @@ function printCalendarHtml(blank){
 }
 
 /* =====================================================================
-   7. WEATHER — optional extra; needs a connection, cached for offline
+   7. WEATHER — optional extra; needs a connection. Whenever there is one, the
+      forecast for every town in the next 16 days is saved for offline use.
    ===================================================================== */
 const WX = { 0:'☀', 1:'🌤', 2:'⛅', 3:'☁', 45:'🌫', 48:'🌫', 51:'🌦', 53:'🌦', 55:'🌧', 61:'🌦', 63:'🌧', 65:'🌧',
              71:'🌨', 73:'🌨', 75:'❄', 80:'🌦', 81:'🌧', 82:'⛈', 95:'⛈', 96:'⛈', 99:'⛈' };
 let weatherCache = {};
 
 function weatherHtml(date){
-  const c = cityOf(date), w = weatherCache[c];
-  if (!w || !w.daily) return '';
+  const c = cityOf(date), w = forecastFor(c);
+  if (!w) return '';
   const i = w.daily.time.indexOf(date);
   if (i < 0) return '';
   const fetched = new Date(w.fetchedAt).toLocaleString('en-GB', {weekday:'short', hour:'2-digit', minute:'2-digit'});
@@ -904,23 +1214,39 @@ function weatherHtml(date){
     <div class="wsmall">Forecast for ${esc(cityName(c))}, updated ${fetched}</div></div></div>`;
 }
 
-async function maybeFetchWeather(date){
-  const c = cityOf(date), info = trip.cities[c];
-  if (!info || info.lat == null || !navigator.onLine) return;
-  const ahead = (parseISO(date) - parseISO(todayISO())) / 86400000;
-  if (ahead < 0 || ahead > 15) return;                         // forecasts only reach ~16 days
-  const w = weatherCache[c];
-  if (w && Date.now() - w.fetchedAt < 3 * 3600 * 1000) return;  // fresh enough (3 hours)
+// The saved forecast for a town, if there is one for where it is now.
+function forecastFor(key){
+  const w = weatherCache[key], c = trip.cities[key];
+  return w && w.daily && c && (w.lat == null || (w.lat === c.lat && w.lon === c.lon)) ? w : null;
+}
+
+let fetchingWeather = false, nextWeatherTry = 0;
+async function fetchWeather(){
+  if (fetchingWeather || !navigator.onLine || Date.now() < nextWeatherTry) return;
+  const today = todayISO(), last = addDays(today, 15);          // forecasts reach 16 days
+  const towns = [...new Set(tripDates().filter(d => d >= today && d <= last).map(cityOf))].filter(k => {
+    const w = forecastFor(k);
+    return hasPosition(trip.cities[k]) && !(w && Date.now() - w.fetchedAt < 3 * 3600 * 1000);   // 3 hours is fresh enough
+  });
+  if (!towns.length) return;
+  fetchingWeather = true;
+  nextWeatherTry = Date.now() + 10 * 60000;   // if this fails, wait ten minutes
   try {
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${info.lat}&longitude=${info.lon}` +
-      `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=16`;
-    const res = await fetch(url); if (!res.ok) return;
-    const j = await res.json(), dl = j.daily || {};
-    weatherCache[c] = { fetchedAt: Date.now(), daily: { time: dl.time || [], code: dl.weather_code || [],
-      max: dl.temperature_2m_max || [], min: dl.temperature_2m_min || [], rain: dl.precipitation_probability_max || [] } };
-    writeJSON(WEATHER_KEY, weatherCache);
-    if (ui.selected === date){ const slot = document.getElementById('weatherSlot'); if (slot) slot.innerHTML = weatherHtml(date); }
-  } catch(e){ /* offline or the service is down — just show nothing */ }
+    for (const k of towns){
+      const { lat, lon } = trip.cities[k];
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
+        `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=16`;
+      const res = await fetch(url); if (!res.ok) break;
+      const dl = (await res.json()).daily || {};
+      weatherCache[k] = { fetchedAt: Date.now(), lat, lon, daily: { time: dl.time || [], code: dl.weather_code || [],
+        max: dl.temperature_2m_max || [], min: dl.temperature_2m_min || [], rain: dl.precipitation_probability_max || [] } };
+      writeJSON(WEATHER_KEY, weatherCache);
+      nextWeatherTry = 0;
+      const slot = document.getElementById('weatherSlot');
+      if (slot && k === cityOf(ui.selected)) slot.innerHTML = weatherHtml(ui.selected);
+    }
+  } catch(e){ /* offline or the service is down — keep whatever was saved */ }
+  fetchingWeather = false;
 }
 
 /* =====================================================================
@@ -934,21 +1260,49 @@ function showApp(){
 }
 function showWelcome(){
   document.getElementById('welcome').classList.remove('hidden');
+  showRescue('rescueWelcome');
   ['appHeader','dayView','addBtn'].forEach(id => document.getElementById(id).classList.add('hidden'));
 }
 
+// The app has come back to the front (or a minute has passed): pick up another
+// copy's changes, and move on to today if it's a new day.
+function wakeUp(){
+  if (document.visibilityState !== 'visible') return;
+  pickUpOtherCopy();
+  if (!trip) return;
+  const today = todayISO();
+  if (today !== drawnToday){
+    if (isInTrip(today) && !document.querySelector('dialog[open]')) { ui.selected = today; saveUI(); }
+    renderAll();
+  }
+  fetchWeather();
+}
+
 (function start(){
-  ui = readJSON(UI_KEY, {});
-  weatherCache = readJSON(WEATHER_KEY, {});
+  moveOldKeys();
+  ui = readJSON(UI_KEY, {}) || {};
+  weatherCache = readJSON(WEATHER_KEY, {}) || {};
+  let raw = null; try { raw = localStorage.getItem(STORE_KEY); } catch(e){}
   const stored = readJSON(STORE_KEY, null);
   trip = stored && !validateTrip(stored) ? normaliseTrip(stored) : null;
+  if (raw !== null && !trip){ try { localStorage.setItem(RESCUE_KEY, raw); } catch(e){} }
   if (trip){
     const t = todayISO();
-    if (t >= trip.trip.start && t <= trip.trip.end) ui.selected = t;   // during the trip, open on today
+    if (isInTrip(t)) ui.selected = t;   // during the trip, open on today
     showApp();
+    resumeDraft();                      // the phone closed the app mid-edit: carry on
   } else showWelcome();
   applyTheme();
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+
+  document.getElementById('editorBody').addEventListener('input', keepDraft);
+  document.getElementById('editorBody').addEventListener('change', keepDraft);
+  document.getElementById('editor').addEventListener('close', () => { if (trip) renderDay(); });
+  window.addEventListener('storage', e => { if (e.key === STORE_KEY) pickUpOtherCopy(); });
+  document.addEventListener('visibilitychange', wakeUp);
+  window.addEventListener('online', () => { if (trip) fetchWeather(); });
+  setInterval(wakeUp, 60000);
+
   requestPersistentStorage();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
