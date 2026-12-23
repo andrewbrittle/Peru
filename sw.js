@@ -1,7 +1,7 @@
 // Service worker: keeps a copy of the app's own files so it opens with no
 // connection. Your trip data is NOT here — that lives in the page's storage.
 // Keep CACHE_VERSION in sync with APP_VERSION in index.html.
-const CACHE_VERSION = 'v261223.002';
+const CACHE_VERSION = 'v261223.003';
 // The folder is part of the name, so a second trip in another folder of the
 // same site keeps its own copy.
 const MINE = 'trip-planner' + new URL('./', location).pathname + ' ';

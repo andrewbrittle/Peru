@@ -293,12 +293,6 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
       <button class="btn" type="button" onclick="saveTripDetails()">Save trip details</button>
     </div>
     <div class="setting-block">
-      <p><strong>Move the whole trip</strong></p>
-      <p>If the dates change, this moves every item, stay and place together.</p>
-      <label for="sShift">New first day</label><input id="sShift" type="date">
-      <button class="btn" type="button" onclick="shiftTrip()">Move everything</button>
-    </div>
-    <div class="setting-block">
       <p><strong>Appearance</strong></p>
       <div class="seg" id="themeSeg">
         <button type="button" data-theme-choice="auto" onclick="setTheme('auto')">Auto</button>
@@ -321,6 +315,12 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
       <button class="btn" type="button" onclick="printPlan('blank')">Calendar for scribbling</button>
       <p>The calendars show each day's place, the hotel on check-in days and (with the plan) a short line per item — no notes. Keep each item's "What" short for the best fit.</p>
     </div>
+    <div class="setting-block">
+      <p><strong>Move the whole trip</strong></p>
+      <p>If the dates change, this moves every item, stay and place together.</p>
+      <label for="sShift">New first day</label><input id="sShift" type="date">
+      <button class="btn" type="button" onclick="shiftTrip()">Move everything</button>
+    </div>
     <div id="rescueSettings"></div>
     <div class="setting-block">
       <p id="storageInfo"></p>
@@ -337,7 +337,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 'use strict';
 
 // Keep in sync with CACHE_VERSION in sw.js — bump both together.
-const APP_VERSION = 'v261223.002';
+const APP_VERSION = 'v261223.003';
 
 // Every key starts with the folder the app is in (e.g. "tripPlanner/trip/peru/"),
 // so two trips published in two folders never share, or overwrite, their data.
