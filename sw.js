@@ -1,7 +1,7 @@
 // Service worker: keeps a copy of the app's own files so it opens with no
 // connection. Your trip data is NOT here — that lives in the page's storage.
 // Keep CACHE_VERSION in sync with APP_VERSION in index.html.
-const CACHE_VERSION = 'v261222.002';
+const CACHE_VERSION = 'v261223.001';
 const CACHE = 'trip-planner-' + CACHE_VERSION;
 const FILES = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 

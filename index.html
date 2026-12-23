@@ -180,7 +180,29 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
   #printView .pkind{font-weight:700}
   #printView .pnotes{white-space:pre-wrap;padding-left:10pt;font-size:10pt}
   #printView .pstay{font-style:italic;padding-left:10pt}
-  @page{size:A4;margin:15mm}
+
+  /* Calendar sheets: one A4 landscape page per block of weeks */
+  #printView .cpage{height:190mm;display:flex;flex-direction:column;break-after:page;overflow:hidden}
+  #printView .cpage:last-child{break-after:auto}
+  #printView .chead{display:flex;justify-content:space-between;align-items:baseline;height:10mm}
+  #printView .chead h1{font-size:16pt;margin:0}
+  #printView .chead span{font-size:10pt}
+  #printView .cweek{display:grid;grid-template-columns:repeat(7,1fr);font-size:8pt;font-weight:700;
+    text-transform:uppercase;letter-spacing:.05em;height:6mm;align-items:end;padding-bottom:1mm}
+  #printView .cweek div{padding-left:2mm}
+  #printView .cgrid{display:grid;grid-template-columns:repeat(7,1fr);border-top:.75pt solid #000;border-left:.75pt solid #000}
+  #printView .cbox{border-right:.75pt solid #000;border-bottom:.75pt solid #000;padding:1.5mm 2mm;overflow:hidden;
+    display:flex;flex-direction:column;gap:.8mm;font-size:8.5pt;line-height:1.25}
+  #printView .ctopl{display:flex;justify-content:space-between;align-items:baseline}
+  #printView .cnum{font-size:13pt;font-weight:700}
+  #printView .cmon{font-size:9pt;font-weight:400;margin-left:1mm}
+  #printView .cday{font-size:7.5pt}
+  #printView .cplace{font-size:8.5pt}
+  #printView .chotel{font-weight:700}
+  #printView .citem{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  #printView .citem.cnote{font-style:italic}
+  #printView .cmore{font-size:7.5pt;font-style:italic}
+  #printView .cbox.outside .cnum{color:#777;font-weight:400}
 }
 </style>
 </head>
@@ -261,7 +283,10 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
     <div class="setting-block">
       <p><strong>Print</strong></p>
       <p>Opens the print screen — choose "Save as PDF" to keep a copy.</p>
-      <button class="btn" type="button" onclick="printPlan()">Print / save as PDF</button>
+      <button class="btn" type="button" onclick="printPlan('list')">List, with all the details</button>
+      <button class="btn" type="button" onclick="printPlan('calendar')">Calendar with the plan</button>
+      <button class="btn" type="button" onclick="printPlan('blank')">Calendar for scribbling</button>
+      <p>The calendars show each day's place, the hotel on check-in days and (with the plan) a short line per item — no notes. Keep each item's "What" short for the best fit.</p>
     </div>
     <div class="setting-block">
       <p id="storageInfo"></p>
@@ -277,7 +302,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 'use strict';
 
 // Keep in sync with CACHE_VERSION in sw.js — bump both together.
-const APP_VERSION = 'v261222.002';
+const APP_VERSION = 'v261223.001';
 
 const STORE_KEY   = 'tripPlanner.trip';      // the trip document
 const WEATHER_KEY = 'tripPlanner.weather';   // cached forecasts, per city
@@ -771,8 +796,22 @@ function createEmptyTrip(){
   ui.selected = start; saveTrip(); saveUI(); showApp();
 }
 
-// Build a plain, black-and-white list of the whole trip, then print it.
-function printPlan(){
+// Print in one of three layouts (all black and white):
+//   'list'     – every day in turn, with all details and notes (A4 portrait)
+//   'calendar' – a Monday–Sunday grid with a short line per item (A4 landscape)
+//   'blank'    – the same grid with only the date, place and hotel, to write on
+function printPlan(mode){
+  const html = mode === 'list' ? printListHtml() : printCalendarHtml(mode === 'blank');
+  document.getElementById('printView').innerHTML = html;
+  // The paper size can only be set with an @page rule, so swap it in here.
+  let ps = document.getElementById('pageSize');
+  if (!ps){ ps = document.createElement('style'); ps.id = 'pageSize'; document.head.appendChild(ps); }
+  ps.textContent = mode === 'list' ? '@page{size:A4 portrait;margin:15mm}' : '@page{size:A4 landscape;margin:10mm}';
+  closeDlg('settingsDlg');
+  setTimeout(() => window.print(), 50);
+}
+
+function printListHtml(){
   const line = (label, text) => text ? `<div class="pitem"><span class="pkind">${label}:</span> ${text}</div>` : '';
   const out = tripDates().map(d => {
     const items = itemsOn(d).map(it => {
@@ -789,10 +828,62 @@ function printPlan(){
     const city = cityName(cityOf(d));
     return `<div class="pday"><div class="pdate">${fmtLong(d)}${city ? ` <span class="pcity">· ${esc(city)}</span>` : ''}</div>${stays}${items || '<div class="pitem">—</div>'}</div>`;
   }).join('');
-  document.getElementById('printView').innerHTML =
-    `<h1>${esc(trip.trip.name)}: ${fmtLong(trip.trip.start)} – ${fmtLong(trip.trip.end)}</h1>${out}`;
-  closeDlg('settingsDlg');
-  setTimeout(() => window.print(), 50);
+  return `<h1>${esc(trip.trip.name)}: ${fmtLong(trip.trip.start)} – ${fmtLong(trip.trip.end)}</h1>${out}`;
+}
+
+// The calendar sheets. Weeks run Monday–Sunday; days before the first and
+// after the last day of the trip are shown with just a grey date.
+// Up to 4 weeks go on a page; a longer trip carries on to the next page.
+function printCalendarHtml(blank){
+  const WEEKDAYS = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
+  const dates = tripDates();
+  const mondayIdx = (parseISO(trip.trip.start).getUTCDay() + 6) % 7;        // 0 = Monday
+  const first = addDays(trip.trip.start, -mondayIdx);
+  const sundayIdx = (parseISO(trip.trip.end).getUTCDay() + 6) % 7;
+  const last = addDays(trip.trip.end, 6 - sundayIdx);
+  const weeks = [];
+  for (let d = first; d <= last; d = addDays(d, 7)) weeks.push(d);
+
+  const perPage = Math.min(weeks.length, 4);
+  const rowH = (170 / perPage).toFixed(1);                  // mm; the grid is 170mm tall
+  const maxItems = perPage <= 3 ? 6 : 4;                    // lines that fit in a box
+
+  const box = (d, isFirstCell) => {
+    const inTrip = d >= trip.trip.start && d <= trip.trip.end;
+    const showMonth = isFirstCell || fmt(d, {day:'numeric'}) === '1';
+    const top = `<div class="ctopl"><div><span class="cnum">${fmt(d, {day:'numeric'})}</span>${showMonth ? `<span class="cmon">${fmt(d, {month:'short'})}</span>` : ''}</div>
+      ${inTrip ? `<span class="cday">Day ${dates.indexOf(d) + 1}</span>` : ''}</div>`;
+    if (!inTrip) return `<div class="cbox outside">${top}</div>`;
+    const place = cityName(cityOf(d));
+    const items = itemsOn(d);
+    const hotels = items.filter(i => i.type === 'stay').map(i => `<div class="chotel">${esc(i.name || 'Hotel')}</div>`).join('');
+    let lines = '';
+    if (!blank){
+      const parts = items.filter(i => i.type !== 'stay' && !(i.type === 'activity' && i.status === 'skipped')).map(it => {
+        if (it.type === 'travel'){
+          const how = (MODES[it.mode] || 'Travel').replace(/^\S+\s/, '').split(' ')[0];
+          return `<div class="citem">${esc(how)}${it.fromTime ? ' ' + esc(it.fromTime) : ''} ${esc(it.fromPlace || '')} → ${esc(it.toPlace || '')}</div>`;
+        }
+        if (it.type === 'note') return it.title ? `<div class="citem cnote">${esc(it.title)}</div>` : '';
+        return `<div class="citem">${esc(it.title || '')}</div>`;
+      }).filter(Boolean);
+      lines = parts.slice(0, maxItems).join('') +
+        (parts.length > maxItems ? `<div class="cmore">+${parts.length - maxItems} more</div>` : '');
+    }
+    return `<div class="cbox">${top}${place ? `<div class="cplace">${esc(place)}</div>` : ''}${hotels}${lines}</div>`;
+  };
+
+  const head = `<div class="chead"><h1>${esc(trip.trip.name)}</h1>
+    <span>${fmt(trip.trip.start, {day:'numeric', month:'long'})} – ${fmt(trip.trip.end, {day:'numeric', month:'long', year:'numeric'})} · ${dates.length} days</span></div>
+    <div class="cweek">${WEEKDAYS.map(w => `<div>${w}</div>`).join('')}</div>`;
+
+  let out = '';
+  for (let p = 0; p < weeks.length; p += perPage){
+    const pageWeeks = weeks.slice(p, p + perPage);
+    const cells = pageWeeks.map((w, wi) => [0,1,2,3,4,5,6].map(k => box(addDays(w, k), wi === 0 && k === 0)).join('')).join('');
+    out += `<div class="cpage">${head}<div class="cgrid" style="grid-template-rows:repeat(${pageWeeks.length}, ${rowH}mm)">${cells}</div></div>`;
+  }
+  return out;
 }
 
 /* =====================================================================
